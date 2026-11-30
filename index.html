@@ -612,6 +612,19 @@ async function loadState(){
   if(Array.isArray(S.movBancaCategorie)&&!S.movBancaCategorie.includes('Dividendi')){const i=S.movBancaCategorie.indexOf('Interessi');if(i>-1)S.movBancaCategorie.splice(i+1,0,'Dividendi');else S.movBancaCategorie.push('Dividendi');}
   if(S.settings&&!S.settings.bancaAutoCatV3){const AC=['Spese bancarie','Carta di credito','Dividendi','Stipendi / Compensi','Ritenute sindacali'];(S.movimentiBanca||[]).forEach(m=>{if(m.riconciliato||m.catManuale)return;if(!m.categoria||AC.includes(m.categoria))m.categoria=bancaAutoCat(m);});S.settings.bancaAutoCatV3=true;}
   if(S.settings&&!S.settings.cartaLinkV2){try{cartaLinkBanca();}catch(e){}S.settings.cartaLinkV2=true;}
+  if(S.settings&&!S.settings.raTestiFirmaV1){
+    // 1) L'omologa resta interna tra Cava e cliente: sul formulario il cantiere si riconosce dal luogo di produzione.
+    // 2) Art. 1-bis: termine AUA «entro N mesi dalla firma», senza la data fissa calcolata dalla data del contratto.
+    // Si aggiornano solo i testi uguali all'originale; i contratti già fatturati (firmati) restano come sono.
+    const O4='Il numero va riportato su ogni formulario.',N4="Il numero serve ai rapporti tra le Parti e non si riporta sul formulario: sul formulario il cantiere si riconosce dal luogo di produzione del rifiuto, che deve corrispondere all'indirizzo indicato nella scheda di omologa.",O6='cantiere non attivo;',N6='cantiere non attivo o luogo di produzione che non corrisponde a un cantiere attivo;';
+    const fix=t=>{if(!t||typeof t!=='object')return;
+      if(typeof t.art4==='string'&&t.art4.includes(O4))t.art4=t.art4.replace(O4,N4);
+      if(typeof t.art6==='string'&&t.art6.includes(O6))t.art6=t.art6.replace(O6,N6);
+      if(typeof t.art1bis==='string')t.art1bis=t.art1bis.replace(/,\s*cioè entro il \[termine condizione\]/i,'');};
+    Object.values(S.settings.raModelli||{}).forEach(fix);
+    (S.contrattiRA||[]).filter(x=>x&&x.tipo==='anticipo'&&!x.fatturaId&&x.stato!=='chiuso').forEach(x=>fix(x.testi));
+    S.settings.raTestiFirmaV1=true;
+  }
   if(S.settings&&!S.settings.cartaLinkV3){try{cartaLinkBanca();}catch(e){}S.settings.cartaLinkV3=true;}
   if(S.settings&&!S.settings.bancaAutoCatV4){(S.movimentiBanca||[]).forEach(m=>{if(m.riconciliato||m.catManuale)return;if(!m.categoria){const a=bancaAutoCat(m);if(a)m.categoria=a;}});S.settings.bancaAutoCatV4=true;}
   if(!Array.isArray(S.appLog)) S.appLog=[];
@@ -621,8 +634,8 @@ async function loadState(){
   // numerazione progressiva per i contratti R.A. creati prima
   S.contrattiRA.forEach(r=>{
     if(!r.anno) r.anno=r.data?yearOf(r.data):new Date().getFullYear();
-    if(r.numero===''||r.numero==null||isNaN(parseInt(r.numero))){const n=(S.counters.contrattoRA[r.anno]||0)+1;r.numero=n;S.counters.contrattoRA[r.anno]=n;}
-    else commitNumber('contrattoRA',r.anno,parseInt(r.numero));
+    if(r.numero===''||r.numero==null||isNaN(parseInt(r.numero)))r.numero=raNextNumCliente(r,r.anno,r.id);
+    commitNumber('contrattoRA',r.anno,parseInt(r.numero));
   });
   if(!Array.isArray(S.scadenze)) S.scadenze=[];
   if(!Array.isArray(S.scadCategorie)||S.scadCategorie.length===0) S.scadCategorie=[...SCAD_CATEGORIE_DEF];
@@ -1399,7 +1412,9 @@ function scadenzeUnificate(limiteGiorni){
     data:s.dataScadenza,gg:gg(s.dataScadenza),importo:num(s.importo),azione:`go('scadenze')`}));
   (S.sicurezza||[]).filter(x=>x.validoAl).forEach(x=>out.push({tipo:'Sicurezza',pill:'ok',titolo:x.categoria||'Documento',sotto:x.descrizione||x.responsabile||'',
     data:x.validoAl,gg:gg(x.validoAl),importo:0,azione:`go('sicurezza')`}));
-  (S.contrattiRA||[]).filter(x=>raIsCond(x)&&x.stato!=='chiuso'&&!raCondEfficacia(x)).forEach(x=>{const d=raCondTermine(x);out.push({tipo:'Condizione AUA',pill:'warn',titolo:`Contratto R.A. ${raNum(x)}: termine modifica AUA`,sotto:clienteName(x.clienteId)||x.ditta||'',
+  (S.contrattiRA||[]).filter(raInAttesaFirma).forEach(x=>out.push({tipo:'Proposta da firmare',pill:'warn',titolo:`Contratto R.A. ${raNum(x)}: firma entro il ${dmy(x.termineFirma)}`,sotto:clienteName(x.clienteId)||x.ditta||'',
+    data:x.termineFirma,gg:gg(x.termineFirma),importo:0,azione:`go('contrattiRA');setTimeout(()=>openContrattoRA('${x.id}'),0)`}));
+  (S.contrattiRA||[]).filter(x=>raIsCond(x)&&x.stato!=='chiuso'&&!raCondEfficacia(x)&&!raInAttesaFirma(x)).forEach(x=>{const d=raCondTermine(x);out.push({tipo:'Condizione AUA',pill:'warn',titolo:`Contratto R.A. ${raNum(x)}: termine modifica AUA`,sotto:clienteName(x.clienteId)||x.ditta||'',
     data:d,gg:gg(d),importo:0,azione:`go('contrattiRA');setTimeout(()=>raAntScheda('${x.id}'),0)`});});
   (S.contratti||[]).filter(c=>c.dataFine).forEach(c=>out.push({tipo:'Contratto',pill:'grey',titolo:`Contratto ${contrattoNum(c)}`,sotto:clienteName(c.clienteId)||'',
     data:c.dataFine,gg:gg(c.dataFine),importo:0,azione:`go('contratti')`}));
@@ -3649,8 +3664,68 @@ Per ogni controversia e pretesa derivante dall'interpretazione ed esecuzione del
   notaIva:`(IVA 22% inclusa)`,
   piePagina:`Cava Basalto Laghetto S.r.l. — Costruzioni edili e pavimentazioni stradali e recupero ambientale`
 };
-function raNuovo(){const n=nextNumber('contrattoRA');return {id:uid(),data:today(),numero:n.numero,anno:n.anno,pagine:'',umPrezzo:'Metri cubi',umQuantita:'Metri cubi',...RA_DEF,...raModelloTesti('stdBianco'),auaMod:raModAuaDefault()};}
+function raNuovo(){return {id:uid(),data:today(),numero:'',anno:new Date().getFullYear(),termineFirma:'',dataFirma:'',pagine:'',umPrezzo:'Metri cubi',umQuantita:'Metri cubi',...RA_DEF,...raModelloTesti('stdBianco'),auaMod:raModAuaDefault()};}
 function raNum(x){return x.anno?`${x.numero}/${x.anno}`:String(x.numero||'');}
+/* ---- Numerazione dei contratti R.A.: progressiva PER CLIENTE e per anno ----
+   Ogni società ha i suoi contratti n. 1, 2, … dell'anno (es. Romana Condotte n. 1/2026 e un'altra ditta n. 1/2026).
+   Il contratto si identifica con numero + data + cliente. */
+function raChiaveCliente(x){return x&&x.clienteId?'c:'+x.clienteId:'d:'+String((x&&x.ditta)||'').trim().toLowerCase();}
+function raNextNumCliente(rif,anno,escludiId){
+  const k=raChiaveCliente(rif),a=parseInt(anno)||new Date().getFullYear();
+  return (S.contrattiRA||[]).filter(r=>r.id!==escludiId&&(parseInt(r.anno)||0)===a&&raChiaveCliente(r)===k)
+    .reduce((m,r)=>Math.max(m,parseInt(r.numero)||0),0)+1;
+}
+function raNumDoppio(d){
+  const k=raChiaveCliente(d),a=parseInt(d.anno),n=parseInt(d.numero);
+  return (S.contrattiRA||[]).find(r=>r.id!==d.id&&raChiaveCliente(r)===k&&parseInt(r.anno)===a&&parseInt(r.numero)===n)||null;
+}
+/* Nell'editor il numero si propone da solo (cliente / anno) finché non lo scrivi a mano */
+let raNumAuto=false,raNumEditId='';
+function raNumAggiorna(p){
+  if(!raNumAuto)return;
+  const g=i=>{const el=document.getElementById(p+'-'+i);return el?el.value.trim():'';};
+  const el=document.getElementById(p+'-numero');if(!el)return;
+  const rif={clienteId:g('cliente'),ditta:g('ditta')};
+  el.value=(rif.clienteId||rif.ditta)?raNextNumCliente(rif,g('anno')||yearOf(g('data')||today()),raNumEditId):'';
+}
+/* ---- Proposta e firma ----
+   «Firma entro il» (termineFirma, facoltativo): fino alla firma il contratto vale come proposta valida fino a quella data.
+   «Firmato dal cliente il» (dataFirma): giorno in cui Cava riceve il contratto firmato. I termini «dalla firma»
+   (condizione AUA, anticipo, mesi senza scarichi) partono da qui; se manca, dalla data del contratto. */
+function raDataFirma(x){return (x&&(x.dataFirma||x.data))||'';}
+function raInAttesaFirma(x){return !!(x&&x.termineFirma&&!x.dataFirma&&x.stato!=='chiuso');}
+function raFirmaPill(x){
+  if(!raInAttesaFirma(x))return '';
+  return x.termineFirma<today()?` <span class="pill danger" title="Proposta scaduta: una firma arrivata dopo vale solo se la accetti">Proposta scaduta il ${dmy(x.termineFirma)}</span>`
+    :` <span class="pill warn" title="Proposta in attesa della firma del cliente">Da firmare entro il ${dmy(x.termineFirma)}</span>`;
+}
+function raValiditaParagrafi(x,ant){
+  const d=dmy(x.termineFirma),q=ant
+    ?{prop:'del Gestore',G:'il Gestore',Gm:'Il Gestore',aC:'al Conferitore',daC:'dal Conferitore',Cm:'Il Conferitore'}
+    :{prop:'di Cava Basalto Laghetto S.r.l.',G:'Cava Basalto Laghetto S.r.l.',Gm:'Cava Basalto Laghetto S.r.l.',aC:'al cliente',daC:'dal cliente',Cm:'Il cliente'};
+  return [
+    `Questo contratto vale come proposta ${q.prop} fino al ${d}. ${q.Cm} lo accetta firmandolo, comprese le approvazioni degli artt. 1341 e 1342 c.c., e restituendolo entro quella data, via PEC con firma digitale oppure in originale.`,
+    `Dopo il ${d} la proposta decade senza bisogno di comunicazioni. ${q.Gm} può comunque accettare una firma giunta in ritardo, dandone subito avviso ${q.aC} (art. 1326 c.c.). Aggiunte, cancellazioni o modifiche al testo valgono come nuova proposta e non vincolano ${q.G}.`,
+    `Per data della firma si intende il giorno in cui ${q.G} riceve il contratto firmato ${q.daC}: da quel giorno decorrono i termini che il contratto fa partire dalla firma.`
+  ];
+}
+function raValiditaHtml(x,ant){return `<div class="ra-h2">Validità della proposta e data della firma</div>`+raValiditaParagrafi(x,ant).map(p=>`<p class="ra-p">${esc(p)}</p>`).join('');}
+function raValiditaTesta(x){return `<div style="text-align:right;font-size:10px;color:#1d4e89;margin:-2px 0 8px">Proposta valida se firmata e restituita entro il <b>${dmy(x.termineFirma)}</b></div>`;}
+function raFirmaCampiHtml(p,x,cond){
+  return `<div class="field"><label>Firma entro il (facoltativo)</label><input id="${p}-termfirma" type="date" value="${x.termineFirma||''}">
+        <span class="hint">Se lo compili, fino alla firma il contratto vale come proposta valida fino a questa data: si stampa in testa e nella clausola «Validità della proposta». Vuoto = nessun termine.</span></div>
+      <div class="field"><label>Firmato dal cliente il</label><input id="${p}-datafirma" type="date" value="${x.dataFirma||''}">
+        <span class="hint">Giorno in cui ricevi il contratto firmato. Da qui partono i termini «dalla firma»${cond?' (mesi della condizione AUA, anticipo)':''}. Vuoto = si usa la data del contratto.</span></div>`;
+}
+/* Controlli comuni al salvataggio: numero per cliente e date di firma. Restituisce false se non si può salvare. */
+function raControllaNumeroFirma(data){
+  if(data.numero===''||data.numero==null||isNaN(parseInt(data.numero)))data.numero=raNextNumCliente(data,data.anno,data.id);
+  const dop=raNumDoppio(data);
+  if(dop){toast(`${data.ditta||'Questo cliente'} ha già il contratto n. ${raNum(dop)}${dop.data?' del '+dmy(dop.data):''}: cambia il numero`);return false;}
+  if(data.dataFirma&&data.data&&data.dataFirma<data.data){toast('La data di firma è precedente alla data del contratto');return false;}
+  if(data.dataFirma&&data.termineFirma&&data.dataFirma>data.termineFirma)setTimeout(()=>toast('Firma arrivata dopo il termine: vale solo se la accetti (art. 1326 c.c.)'),400);
+  return true;
+}
 function renderContrattiRA(c){
   if(raVista==='documenti'){renderRADocumenti(c);return;}
   setActions(`<button class="btn" onclick="stampaRegistroContrattiRA()">${svg(IC.print)} Registro</button>
@@ -3671,7 +3746,7 @@ function renderContrattiRA(c){
         : rows.length===0 ? emptyState('search','Nessun risultato','Cambia il termine di ricerca.')
         : `<table><thead><tr><th>N.</th><th>Data</th><th>Ditta</th><th>Cantiere</th><th class="num">Prezzo</th><th class="num">Quantità</th><th>Allegati</th><th></th></tr></thead>
           <tbody>${rows.map(x=>`<tr>
-            <td class="strong">${esc(raNum(x)||'—')}${raIsAnt(x)?`<div><span class="pill accent">${x.condAUA?'Con anticipo · AUA':'Con anticipo'}</span>${x.stato==='chiuso'?(raCondStato(x)==='sciolto'?'':' <span class="pill grey">Chiuso</span>'):''}${raCondPill(x)}</div>`:''}</td>
+            <td class="strong">${esc(raNum(x)||'—')}${raIsAnt(x)?`<div><span class="pill accent">${x.condAUA?'Con anticipo · AUA':'Con anticipo'}</span>${x.stato==='chiuso'?(raCondStato(x)==='sciolto'?'':' <span class="pill grey">Chiuso</span>'):''}${raCondPill(x)}${raFirmaPill(x)}</div>`:(raFirmaPill(x)?`<div>${raFirmaPill(x)}</div>`:'')}</td>
             <td class="sub">${x.data?dmy(x.data):'—'}</td>
             <td>${esc(x.ditta||'—')}</td>
             <td class="sub">${raIsAnt(x)?(()=>{const n=(x.omologhe||[]).length;return n?n+(n===1?' cantiere':' cantieri'):'nessun cantiere';})():esc(x.cantiere||'—')}</td>
@@ -3753,6 +3828,7 @@ function raPickCliente(sel){
   const set=(id,v)=>{const el=document.getElementById(id);if(el)el.value=v||'';};
   set('ra-ditta',c.ragioneSociale);set('ra-ind',c.indirizzo);set('ra-cap',c.cap);set('ra-citta',c.citta);
   set('ra-cf',c.codiceFiscale);set('ra-piva',c.partitaIva);set('ra-sdi',c.sdi);set('ra-tel',c.telefono);set('ra-email',c.email);
+  raNumAggiorna('ra');
 }
 let raFiles=[];
 function raAttList(){const box=document.getElementById('ra-att');if(box)box.innerHTML=attListHtml(raFiles,'raRemoveFile');}
@@ -3816,7 +3892,7 @@ Il contratto si chiude comunque se per [mesi] mesi consecutivi non ci sono confe
 Quando il contratto si chiude per mancanza di conferimenti, il Gestore lo comunica al Conferitore via PEC. Si fa quindi il conteggio finale dell'art. 9: il Conferitore paga solo le tonnellate conferite; per quelle non conferite il Gestore emette nota di credito e restituisce la quota di anticipo corrispondente.`,
   art4:`Prima del primo carico da un cantiere, il Conferitore invia al Gestore la scheda di omologa (Allegato A), compilata e firmata.
 Per il conferimento deve essere effettuata la caratterizzazione del rifiuto attraverso il campionamento e l'analisi chimica del materiale da laboratorio accreditato ACCREDIA a norma UNI CEI EN ISO/IEC 17025. Il materiale deve essere conforme a quanto previsto dalla legge. Con la scheda il Conferitore presenta i seguenti documenti:
-Il cantiere è attivo solo dopo l'accettazione scritta del Gestore, che assegna un numero di omologa. Il numero va riportato su ogni formulario. Il Gestore non accetta carichi da cantieri non attivi.
+Il cantiere è attivo solo dopo l'accettazione scritta del Gestore, che assegna un numero di omologa. Il numero serve ai rapporti tra le Parti e non si riporta sul formulario: sul formulario il cantiere si riconosce dal luogo di produzione del rifiuto, che deve corrispondere all'indirizzo indicato nella scheda di omologa. Il Gestore non accetta carichi da cantieri non attivi.
 Il test di cessione si ripete almeno ogni 12 mesi, salvo diverse prescrizioni dell'autorità competente (art. 9 del D.M. 5/2/1998); la caratterizzazione del rifiuto almeno ogni 24 mesi (art. 8). Si rifanno comunque a ogni modifica sostanziale del processo di produzione del rifiuto, per esempio un nuovo fronte di scavo con materiale diverso. Senza analisi valide il cantiere è sospeso.`,
   documenti:RA_ANT_DOCUMENTI.join('\n'),
   art5intro:'Terre e rocce da scavo per il recupero ambientale R10, alle condizioni seguenti:',
@@ -3825,7 +3901,7 @@ La verifica di conformità si fa a ogni conferimento. I materiali difformi da qu
 Ogni viaggio è accompagnato dal formulario di identificazione del rifiuto (FIR) compilato a norma di legge. Il FIR è digitale (xFIR) tramite RENTRI quando il produttore vi è obbligato. Negli altri casi si usa il modello cartaceo del D.M. 59/2023 vidimato tramite RENTRI.
 Scaricano solo gli automezzi indicati nell'Allegato A. Il trasportatore deve essere iscritto all'Albo Nazionale Gestori Ambientali.
 Il sito è in Via Casilina Km 22,500, «Loc. Laghetto», Monte Compatri (RM), cap 00077. Si raggiunge dal G.R.A., uscita Autostrada Roma-Napoli oppure Casilina.`,
-  art6:'Il Gestore respinge un carico in questi casi: materiale difforme dalle analisi; presenza di materiali estranei; formulario mancante o incompleto; cantiere non attivo; automezzo non autorizzato. Il respingimento è annotato sul formulario. I costi di ritorno e di gestione del carico respinto sono a carico del Conferitore.',
+  art6:'Il Gestore respinge un carico in questi casi: materiale difforme dalle analisi; presenza di materiali estranei; formulario mancante o incompleto; cantiere non attivo o luogo di produzione che non corrisponde a un cantiere attivo; automezzo non autorizzato. Il respingimento è annotato sul formulario. I costi di ritorno e di gestione del carico respinto sono a carico del Conferitore.',
   art7:"Il prezzo resta fisso fino al conferimento dell'intero quantitativo.",
   art8_1:"Alla sottoscrizione il Gestore fattura l'intero corrispettivo: € [imponibile] + IVA [aliquota IVA]% € [IVA] = € [totale]. Con la fattura anticipata l'operazione si considera effettuata per l'importo fatturato (art. 6, comma 4, D.P.R. 633/1972). La fattura riporta le modalità di pagamento dei punti seguenti.",
   art8_2:"Alla firma il Conferitore versa con bonifico un anticipo [anticipo]. I conferimenti iniziano dopo l'accredito.",
@@ -3862,7 +3938,7 @@ Le premesse e l'Allegato A (scheda di omologa del cantiere) fanno parte integran
   art1bis:`Gli effetti del contratto sono sospesi finché il Gestore non può eseguire la modifica non sostanziale dell'A.U.A. indicata nelle premesse (condizione sospensiva, art. 1353 c.c.). La condizione si avvera quando l'autorità competente ha adottato la determinazione di aggiornamento dell'A.U.A. e il Gestore ha prestato le garanzie finanziarie eventualmente richieste (fideiussione).
 Quando dispone sia della determinazione sia delle garanzie finanziarie, il Gestore lo comunica al Conferitore via PEC e gli trasmette la determinazione di aggiornamento dell'A.U.A. La data di questa PEC è la data di efficacia del contratto: da essa decorrono i conferimenti, il quantitativo massimo, il termine dell'art. 3 e tutte le obbligazioni legate ai conferimenti. Fino a quella data il Gestore non accetta carichi in esecuzione del contratto.
 Sono efficaci dalla firma: il prezzo, che resta fisso; la fattura e l'anticipo (artt. 8.1 e 8.2); questo articolo.
-La condizione deve avverarsi entro [mesi condizione] mesi dalla firma, cioè entro il [termine condizione]. Le Parti possono prorogare il termine, anche più volte, con accordo scritto. Il Gestore segue con diligenza la procedura e la costituzione delle garanzie finanziarie e informa il Conferitore delle richieste dell'autorità e dei tempi previsti.
+La condizione deve avverarsi entro [mesi condizione] mesi dalla firma. Le Parti possono prorogare il termine, anche più volte, con accordo scritto. Il Gestore segue con diligenza la procedura e la costituzione delle garanzie finanziarie e informa il Conferitore delle richieste dell'autorità e dei tempi previsti.
 Se la condizione non si avvera entro il termine, eventualmente prorogato, o se prima del termine l'autorità nega la modifica, il contratto si scioglie e non produce effetti, senza penali né risarcimenti a carico delle Parti. Entro [giorni restituzione] giorni dalla scadenza del termine, o dalla comunicazione del diniego, il Gestore restituisce l'anticipo ricevuto, senza interessi, ed emette nota di credito per l'intera fattura (art. 26, comma 2, D.P.R. 633/1972).`,
   art2:RA_ANT_TESTI.art2.replace('per tutti i cantieri insieme.','per tutti i cantieri insieme, a partire dalla data di efficacia (art. 1-bis).'),
   art3:`Il contratto non ha un termine di durata: dalla data di efficacia (art. 1-bis) resta in vigore fino al conferimento del quantitativo massimo.
@@ -3986,7 +4062,7 @@ function raModAuaTxt(v){v=String(v||'').trim();return v?', aggiornata per modifi
 function raModAuaDefault(){return String((S.azienda||{}).auaModifica||'').trim();}
 function raIsCond(x){return raIsAnt(x)&&!!x.condAUA;}
 function raCondEfficacia(x){return (x&&x.efficacia&&x.efficacia.data)||'';}
-function raCondTermineBase(x){return raAddMonthsIso(x.data||today(),num(x.condMesi)||6);}
+function raCondTermineBase(x){return raAddMonthsIso(raDataFirma(x)||today(),num(x.condMesi)||6);}
 function raCondTermine(x){return (x.condProroga&&x.condProroga.data)||raCondTermineBase(x);}
 /* 'efficace' | 'attesa' | 'scaduta' | 'sciolto' */
 function raCondStato(x){
@@ -4034,7 +4110,7 @@ function raAntCondEfficaciaDialog(id){
     const data=document.getElementById('rce-data').value||today(),modo='aggiornamento',rif=document.getElementById('rce-rif').value.trim(),gar=document.getElementById('rce-gar').checked;
     if(!rif){toast('Inserisci gli estremi della determinazione di aggiornamento dell\'AUA');return false;}
     if(!gar){toast('La comunicazione si invia quando ci sono sia la determina sia le garanzie finanziarie');return false;}
-    if(data<(x.data||'')){toast('La data è precedente alla firma del contratto');return false;}
+    if(data<raDataFirma(x)){toast('La data è precedente alla firma del contratto');return false;}
     if(data>term){toast(`La data è successiva al termine della condizione (${dmy(term)}): registra prima la proroga firmata`);return false;}
     x.efficacia={data,modo,rif,garanzie:true,registrata:today()};
     logAction('Contratto R.A. '+raNum(x)+' efficace',`dal ${dmy(data)} · modifica AUA${rif?' '+rif:''}`);
@@ -4159,7 +4235,7 @@ function raAntStato(x){
   const residuoFatt=Math.max(0,round2(k.tot-maturato));
   const dateConf=raAntConf(x).map(c=>c.data).filter(Boolean).sort();
   const cond=raIsCond(x),eff=cond?raCondEfficacia(x):'';
-  const lastData=dateConf.length?dateConf[dateConf.length-1]:(cond?eff:(x.data||''));
+  const lastData=dateConf.length?dateConf[dateConf.length-1]:(cond?eff:raDataFirma(x));
   const mesiIn=num(x.mesiInattivita)||12;
   const chiusuraInatt=lastData?raAddMonthsIso(lastData,mesiIn):'';
   const avvisi=[];
@@ -4188,7 +4264,7 @@ function raAntChiusuraCalc(x,st){
   const rest=k.Q>0?round2(k.ant*tNon/k.Q):0;
   return {tNon,ncImp,ncIva,nc,rest};
 }
-function raAntNuovo(cond){const n=nextNumber('contrattoRA');return {id:uid(),...RA_ANT_DEF,data:today(),numero:n.numero,anno:n.anno,pagine:'',omologhe:[],allegati:[],auaMod:raModAuaDefault(),testi:raAntTestiModello(cond),...(cond?{condAUA:true,condMesi:6,condGiorni:30}:{})};}
+function raAntNuovo(cond){return {id:uid(),...RA_ANT_DEF,data:today(),numero:'',anno:new Date().getFullYear(),termineFirma:'',dataFirma:'',pagine:'',omologhe:[],allegati:[],auaMod:raModAuaDefault(),testi:raAntTestiModello(cond),...(cond?{condAUA:true,condMesi:6,condGiorni:30}:{})};}
 
 /* ---- Editor ---- */
 function raSceltaTipo(){
@@ -4210,7 +4286,7 @@ function raOmRow(o){
     <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px"><b>Omologa ${esc(o.numero||'(nuova)')}</b><span style="flex:1"></span>
       <button type="button" class="icon-btn sm danger" title="Togli questo cantiere" onclick="raOmRemove(this)">${svg(IC.trash,1.9)}</button></div>
     <div class="form-grid">
-      ${f('om-cant','Cantiere sito in <span class="req">*</span>',o.cantiere,{col2:true})}
+      ${f('om-cant','Cantiere sito in (indirizzo come sul formulario) <span class="req">*</span>',o.cantiere,{col2:true})}
       ${f('om-lav','Lavori / committente (CIG/CUP)',o.lavori,{col2:true})}
       ${f('om-prod','Produttore del rifiuto',o.produttore)}
       ${f('om-piva','P.IVA produttore',o.produttorePiva)}
@@ -4261,20 +4337,22 @@ function openContrattoRAAnt(id,opt){
   const campiT=[...(cond?RA_ANT_COND_CAMPI:RA_ANT_CAMPI),...RA_ANT_ALL_CAMPI];
   raFiles=(x.allegati||[]).map(a=>({...a}));
   const cliOpts=`<option value="">— scegli dall'anagrafica clienti —</option>`+S.clienti.filter(c=>!c.isAzienda).map(c=>`<option value="${c.id}" ${x.clienteId===c.id?'selected':''}>${esc(c.ragioneSociale)}</option>`).join('');
+  raNumAuto=!rec;raNumEditId=x.id;
   const om=(x.omologhe||[]).map(o=>raOmRow(o)).join('')||`<div class="sub ra-om-empty" style="margin-bottom:8px">Nessun cantiere: puoi aggiungerli anche dopo la firma, prima del primo carico.</div>`;
   const body=`
     <div class="note">${svg(IC.contract)}<div>${cond?`<b>Contratto con anticipo in attesa della modifica AUA.</b> Alla firma si fattura l'intero quantitativo e il cliente versa l'anticipo; conferimenti, quantitativo e mesi senza scarichi partono dalla comunicazione della modifica AUA (art. 1-bis). Se non arriva entro il termine, il contratto si scioglie: nota di credito e restituzione dell'anticipo.`:`<b>Contratto con anticipo.</b> Alla firma si fattura l'intero quantitativo; il cliente versa l'anticipo e poi paga ogni mese le tonnellate dei formulari.`} Tutti gli importi sono modificabili.</div></div>
     <div class="form-grid">
       <div class="field"><label>Data (Roma, lì)</label><input id="ran-data" type="date" value="${x.data||''}"></div>
-      <div class="field"><label>Contratto n°</label><input id="ran-numero" type="number" value="${esc(x.numero||'')}"><span class="hint">Stessa numerazione dei contratti R.A.</span></div>
-      <div class="field"><label>Anno</label><input id="ran-anno" type="number" value="${esc(x.anno||new Date().getFullYear())}"></div>
+      <div class="field"><label>Contratto n°</label><input id="ran-numero" type="number" value="${esc(x.numero||'')}" placeholder="si compila col cliente" oninput="raNumAuto=false"><span class="hint">Progressivo per cliente e per anno: si propone da solo quando scegli il cliente. Modificabile.</span></div>
+      <div class="field"><label>Anno</label><input id="ran-anno" type="number" value="${esc(x.anno||new Date().getFullYear())}" onchange="raNumAggiorna('ran')"></div>
       <div class="field"><label>Pagine n°</label><input id="ran-pagine" value="${esc(x.pagine||'')}" placeholder="automatico"></div>
+      ${raFirmaCampiHtml('ran',x,cond)}
 
       <div class="field col2"><label>Modifica non sostanziale dell'AUA — riferimenti (premessa 1)</label><input id="ran-auamod" value="${esc(x.auaMod||'')}" placeholder="Es. determinazione n. … del … della Città metropolitana di Roma Capitale">
         <span class="hint">Si stampa dopo l'A.U.A. nella premessa 1 («…, aggiornata per modifica non sostanziale con …»). Vuoto = non si stampa nulla. Per i nuovi contratti si compila da solo dai Dati azienda (Impostazioni).</span></div>
 
       <div class="section-label">Cliente (conferitore)</div>
-      <div class="field col2"><label>Cliente <span class="req">*</span></label><div class="with-add"><select id="ran-cliente" data-ent="clienti">${cliOpts}</select>${qaBtn("quickAddInto('clienti','ran-cliente')")}</div>
+      <div class="field col2"><label>Cliente <span class="req">*</span></label><div class="with-add"><select id="ran-cliente" data-ent="clienti" onchange="raNumAggiorna('ran')">${cliOpts}</select>${qaBtn("quickAddInto('clienti','ran-cliente',{},()=>raNumAggiorna('ran'))")}</div>
         <span class="hint">L'anagrafica completa (sede, C.F., P.IVA, codice univoco, PEC, e-mail, telefono) viene presa dall'anagrafica clienti al momento della stampa.</span></div>
       <div class="field"><label>Firmatario Cava (nome e qualifica)</label><input id="ran-firmacava" value="${esc(x.firmaCava||'')}" placeholder="Es. Mario Rossi, amministratore"></div>
       <div class="field"><label>Firmatario cliente (nome e qualifica)</label><input id="ran-firmacli" value="${esc(x.firmaCliente||'')}" placeholder="Legale rappresentante"></div>
@@ -4341,8 +4419,9 @@ ${cond?`
       clienteId,ditta:cli.ragioneSociale||'',firmaCava:v('ran-firmacava'),firmaCliente:v('ran-firmacli'),
       codiceCer:v('ran-cer'),descrizioneCer:v('ran-cerdesc'),prezzoT,aliquotaIva:v('ran-iva')===''?22:num(v('ran-iva')),quantitaMax,anticipoTipo,anticipoValore,
       auaMod:v('ran-auamod'),giorniPag:num(v('ran-gg'))||60,rendGiorno:num(v('ran-rendg'))||5,mesiInattivita:num(v('ran-inatt'))||12,
-      note:v('ran-note'),allegati:raFiles.map(f=>({...f})),testi:raAntTestiRead('rant',campiT)};
+      note:v('ran-note'),allegati:raFiles.map(f=>({...f})),testi:raAntTestiRead('rant',campiT),termineFirma:v('ran-termfirma'),dataFirma:v('ran-datafirma')};
     if(cond)Object.assign(data,{condAUA:true,auaComunicazione:document.getElementById('ran-auacom')?v('ran-auacom'):(x.auaComunicazione||''),auaOggetto:document.getElementById('ran-auaogg')?v('ran-auaogg'):(x.auaOggetto||''),condMesi:num(v('ran-condmesi'))||6,condGiorni:num(v('ran-condgg'))||30});
+    if(!raControllaNumeroFirma(data))return false;
     const nn=raNum(data);let seq=Math.max(0,...(x.omologhe||[]).map(o=>num(o.seq)));
     data.omologhe=omologhe.map(o=>{if(!o.seq){seq++;o.seq=seq;}o.numero=nn+'-'+String(o.seq).padStart(2,'0');return o;});
     // campi comuni, per elenco, ricerca e registro dei contratti R.A.
@@ -4371,6 +4450,7 @@ function raAntScheda(id){
   const body=`
     ${chiuso?`<div class="note">${svg(IC.shield)}<div><b>Contratto ${['condizione','diniego'].includes((x.chiusura||{}).motivo)?'sciolto':'chiuso'}</b> il ${dmy((x.chiusura||{}).data)}${(x.chiusura||{}).motivo?' — '+esc(RA_MOTIVI[(x.chiusura||{}).motivo]||x.chiusura.motivo):''}.</div></div>`:''}
     ${raCondBlocco(x)}
+    ${raInAttesaFirma(x)?`<div class="note">${svg(IC.contract)}<div><b>Proposta in attesa di firma</b> — valida fino al ${dmy(x.termineFirma)}${x.termineFirma<today()?' (<b>scaduta</b>: una firma arrivata dopo vale solo se la accetti)':''}. Quando ricevi il contratto firmato, crea la fattura alla firma: ti chiede il giorno della firma.</div></div>`:''}
     ${st.avvisi.map(a=>`<div class="note" style="${a.cls==='danger'?'border-color:var(--danger)':''}"><span class="pill ${a.cls}">${a.cls==='ok'?'OK':(a.cls==='danger'?'Attenzione':'Avviso')}</span><div>${esc(a.txt)}</div></div>`).join('')}
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr)">
       ${stat('Tonnellate conferite',qty(st.tConf)+' t',`su ${qty(k.Q)} t · ${Math.floor(pct)}% · restano ${qty(st.tRes)} t`)}
@@ -4417,8 +4497,22 @@ function raAntFatturaFirma(id){
   const x=S.contrattiRA.find(s=>s.id===id);if(!x)return;
   const f=raAntFattura(x);if(f){printFattura(f.id);return;}
   const k=raAntCalc(x),nn=raNum(x);
+  if(raInAttesaFirma(x)){
+    openModal('Registra la firma del contratto',`<div class="note">${svg(IC.contract)}<div>Il contratto n. ${esc(nn)} (${esc(clienteName(x.clienteId)||x.ditta||'')}) risulta ancora da firmare: proposta valida fino al <b>${dmy(x.termineFirma)}</b>. La fattura alla firma si emette quando ricevi il contratto firmato: indica il giorno in cui l'hai ricevuto.</div></div>
+      <div class="form-grid"><div class="field"><label>Firmato dal cliente il</label><input id="raf-data" type="date" value="${today()}"></div></div>`,()=>{
+      const d=(document.getElementById('raf-data')||{}).value||'';
+      if(!d){toast('Indica la data di firma');return false;}
+      if(x.data&&d<x.data){toast('La data di firma è precedente alla data del contratto');return false;}
+      x.dataFirma=d;
+      logAction('Firma del contratto R.A. registrata',raNum(x)+' · '+(x.ditta||'')+' · '+dmy(d));
+      persist();render();
+      if(d>x.termineFirma)setTimeout(()=>toast('Firma arrivata dopo il termine: vale solo se la accetti (art. 1326 c.c.)'),600);
+      setTimeout(()=>raAntFatturaFirma(id),0);return true;
+    },{submitLabel:'Registra la firma e crea la fattura'});
+    return;
+  }
   const pag=(S.modalitaPagamento.find(p=>/bonifico/i.test(p.nome))||{}).nome||'';
-  openFatturaForm(null,{__raLink:x.id,clienteId:x.clienteId,data:today(),modalitaPagamento:pag,scadenza:x.data||today(),
+  openFatturaForm(null,{__raLink:x.id,clienteId:x.clienteId,data:today(),modalitaPagamento:pag,scadenza:raDataFirma(x)||today(),
     causaleManuale:`Contratto con anticipo n. ${nn} del ${dmy(x.data)}${x.condAUA?' (sotto condizione sospensiva, art. 1-bis)':''}`,
     righe:[{descrizione:`Conferimento terre e rocce da scavo E.E.R. ${x.codiceCer||'17 05 04'} per recupero ambientale R10 — contratto con anticipo n. ${nn} del ${dmy(x.data)} — quantitativo massimo ${qty(k.Q)} t`,
       um:'Tonnellate',quantita:k.Q,prezzoUnitario:k.P,aliquotaIva:k.A,descManuale:true}],
@@ -4561,7 +4655,7 @@ function raOpenPaged(ctx,html,id){
 function raSchedaHtml(o,x,tx){
   o=o||{};x=x||{};tx=tx||{esito:RA_ALL_A_DEF.esito,allegati:RA_ALL_A_DEF.allegati};
   const vuoto=v=>String(v==null?'':v).trim()?esc(v):'<span class="ra-fill" style="min-width:160px"></span>';
-  const righe=[['Omologa n°',o.numero],['Cantiere sito in',o.cantiere],['Lavori / committente',o.lavori],
+  const righe=[['Omologa n°',o.numero],['Cantiere sito in (luogo di produzione sul formulario)',o.cantiere],['Lavori / committente',o.lavori],
     ['Produttore del rifiuto',[o.produttore,o.produttorePiva?'P.IVA '+o.produttorePiva:'',o.rentri?('iscritto al RENTRI: '+(o.rentri==='si'?'sì':'no')):''].filter(Boolean).join(' — ')],
     ['Codice E.E.R.',x.codiceCer||'17 05 04'],['Rapporto di prova n°',[o.rapportoProva,o.dataRapporto?'del '+dmy(o.dataRapporto):''].filter(Boolean).join(' ')],['Laboratorio (accreditamento ACCREDIA)',o.laboratorio],
     ['Esito',tx.esito],['Test di cessione valido fino al',o.validoFino?dmy(o.validoFino):''],
@@ -4573,7 +4667,9 @@ function raSchedaHtml(o,x,tx){
 }
 /* Testo completo del contratto. opt.blank = contratto in bianco (solo i dati fissi di Cava) */
 function raAntDocHtml(x,opt){
-  opt=opt||{};const blank=!!opt.blank;const t=opt.testi||raAntTesti(x);
+  opt=opt||{};const blank=!!opt.blank;let t=opt.testi||raAntTesti(x);
+  const attesaFirma=!blank&&raInAttesaFirma(x);
+  if(attesaFirma&&t.art1bis)t={...t,art1bis:String(t.art1bis).replace(/,?\s*cioè entro il \[termine condizione\]/i,'')};
   const k=raAntCalc(x),a=S.azienda||{},c=blank?{}:(clienteById(x.clienteId)||{}),nn=blank?'':raNum(x);
   const e=v=>esc(v==null?'':v),vuoto=v=>String(v==null?'':v).trim()?esc(v):'<span class="ra-fill" style="min-width:120px"></span>';
   const F=(v,w)=>blank?`<span class="ra-fill" style="min-width:${w||60}px"></span>`:v;
@@ -4594,7 +4690,7 @@ function raAntDocHtml(x,opt){
     auaCom:(!blank&&String(x.auaComunicazione||'').trim())?e(x.auaComunicazione):'<span class="ra-fill" style="min-width:200px"></span>',
     auaOgg:(!blank&&String(x.auaOggetto||'').trim())?e(x.auaOggetto):'<span class="ra-fill" style="min-width:200px"></span>',
     condMesi:F(num(x.condMesi)||6,24),condGiorni:F(num(x.condGiorni)||30,24),auaMod:raModAuaTxt(blank?raModAuaDefault():x.auaMod),
-    condTermine:(!blank&&x.data)?dmy(raAddMonthsIso(x.data,num(x.condMesi)||6)):'<span class="ra-fill" style="min-width:90px"></span>'};
+    condTermine:(!blank&&!attesaFirma&&raDataFirma(x))?dmy(raAddMonthsIso(raDataFirma(x),num(x.condMesi)||6)):'<span class="ra-fill" style="min-width:90px"></span>'};
   const blocchi={
     tabellaRifiuto:`<table class="ra-tab"><thead><tr><th style="width:110px">Codice E.E.R.</th><th>Definizione dei materiali</th><th>Operazione</th></tr></thead>
       <tbody><tr><td>${e(x.codiceCer||'17 05 04')}</td><td>${e(x.descrizioneCer||RA_ANT_DEF.descrizioneCer)}</td><td>R10 — D.M. 5/2/1998, punto 7.31 bis</td></tr></tbody></table>`,
@@ -4605,6 +4701,7 @@ function raAntDocHtml(x,opt){
     <div class="hdr">${coHeader()}</div>
     <div class="ra-top"><div>Roma, lì ${raLinea(!blank&&x.data?dmy(x.data):'',150)}</div>
       <div>Contratto n° ${raLinea(nn,110)} · Pagine n° <span class="ra-fill" id="ra-pagine-val" style="min-width:40px">${blank?'':e(x.pagine||x.pagineCalc||'')}</span></div></div>
+    ${!blank&&x.termineFirma?raValiditaTesta(x):''}
     <div class="ra-title">${raAntInline(t.titolo,vars)}</div>
     <div class="ra-sub">${raAntInline(t.sottotitolo,vars)}</div>
     <table class="ra-tab ra-parti"><thead><tr><th></th><th>Gestore dell'impianto</th><th>Conferitore</th></tr></thead><tbody>
@@ -4620,6 +4717,7 @@ function raAntDocHtml(x,opt){
     </tbody></table>
     ${raAntCorpoHtml(t,vars,blocchi)}
     ${!blank&&String(x.note||'').trim()?`<div class="ra-h2">Pattuizioni aggiuntive</div><p class="ra-p" style="white-space:pre-wrap">${e(x.note)}</p>`:''}
+    ${!blank&&x.termineFirma?raValiditaHtml(x,true):''}
     <div class="ra-firme-blocco">
       <div class="firme-2">
         <div><div class="ra-firma">Il Gestore — Cava Basalto Laghetto S.r.l.</div><div class="ra-firma-line"></div><div class="ra-firma-cap">${e((!blank&&x.firmaCava)||'(timbro e firma)')}</div></div>
@@ -4961,9 +5059,10 @@ function renderRADocumenti(c){
 function raAntScadItems(){
   const out=[];
   (S.contrattiRA||[]).filter(raIsAnt).forEach(x=>{
+    if(raInAttesaFirma(x))return;
     let st;try{st=raAntStato(x);}catch(e){return;}
     const cli=clienteName(x.clienteId)||x.ditta||'',nn=raNum(x),orig='Contratto R.A. con anticipo',fat=raAntFattura(x),dDoc=(fat&&fat.data)||x.data||'',dLab=fat&&fat.data?'':'contratto';
-    if(!x.anticipoIncassato&&st.k.ant>0)out.push({dir:'incasso',data:x.data||'',dataDoc:dDoc,dataDocLab:dLab,importo:st.k.ant,desc:`Anticipo contratto R.A. ${nn}`,contro:cli,origine:orig,kind:'raAnt',id:x.id});
+    if(!x.anticipoIncassato&&st.k.ant>0)out.push({dir:'incasso',data:raDataFirma(x),dataDoc:dDoc,dataDocLab:dLab,importo:st.k.ant,desc:`Anticipo contratto R.A. ${nn}`,contro:cli,origine:orig,kind:'raAnt',id:x.id});
     st.mesi.forEach(r=>{if(r.rata>0&&!r.pagata)out.push({dir:'incasso',data:r.scad,dataDoc:dDoc,dataDocLab:dLab,importo:r.rata,desc:`Rata ${raMeseLab(r.m)} · contratto R.A. ${nn} (${qty(r.tEff)} t)`,contro:cli,origine:orig,kind:'raRata',id:x.id+'|'+r.m});});
     if(x.stato==='chiuso'&&x.chiusura&&num(x.chiusura.rest)>0&&!x.chiusura.restituito)
       out.push({dir:'pagamento',data:x.chiusura.scadRest||'',dataDoc:x.chiusura.data||'',dataDocLab:'chiusura',importo:num(x.chiusura.rest),desc:`Restituzione anticipo · contratto R.A. ${nn}`,contro:cli,origine:orig,kind:'raRest',id:x.id});
@@ -4981,6 +5080,7 @@ function raAntFattureEscluse(){
 function openContrattoRA(id){const r=id?S.contrattiRA.find(s=>s.id===id):null;if(r&&raIsAnt(r))return openContrattoRAAnt(id);if(id)return openContrattoRAStd(id);raSceltaTipo();}
 function openContrattoRAStd(id){
   const x=id?{...RA_DEF,...S.contrattiRA.find(s=>s.id===id)}:raNuovo();
+  raNumAuto=!id;raNumEditId=x.id;
   raFiles=(x.allegati||[]).map(a=>({...a}));
   const cliOpts=`<option value="">— scegli per compilare i dati —</option>`+S.clienti.map(c=>`<option value="${c.id}" ${x.clienteId===c.id?'selected':''}>${esc(c.ragioneSociale)}</option>`).join('');
   const umP=x.umPrezzo||x.um||'Metri cubi', umQ=x.umQuantita||x.um||'Metri cubi';
@@ -4994,15 +5094,16 @@ function openContrattoRAStd(id){
   const body=`
     <div class="form-grid">
       <div class="field"><label>Data (Roma, lì)</label><input id="ra-data" type="date" value="${x.data||''}"></div>
-      <div class="field"><label>Contratto n°</label><input id="ra-numero" type="number" value="${esc(x.numero||'')}">
-        <span class="hint">Progressivo per anno, modificabile.</span></div>
-      <div class="field"><label>Anno</label><input id="ra-anno" type="number" value="${esc(x.anno||new Date().getFullYear())}"></div>
+      <div class="field"><label>Contratto n°</label><input id="ra-numero" type="number" value="${esc(x.numero||'')}" placeholder="si compila col cliente" oninput="raNumAuto=false">
+        <span class="hint">Progressivo per cliente e per anno: si propone da solo quando scegli il cliente o scrivi la ditta. Modificabile.</span></div>
+      <div class="field"><label>Anno</label><input id="ra-anno" type="number" value="${esc(x.anno||new Date().getFullYear())}" onchange="raNumAggiorna('ra')"></div>
       <div class="field"><label>Pagine n°</label><input id="ra-pagine" value="${esc(x.pagine||'')}" placeholder="${x.pagineCalc?esc(x.pagineCalc)+' (automatico)':'automatico'}">
         <span class="hint">Lascia vuoto: viene contato in automatico quante pagine occupa il contratto${x.pagineCalc?' (ultimo calcolo: '+esc(x.pagineCalc)+')':''}. Scrivi un numero per forzarlo.</span></div>
+      ${raFirmaCampiHtml('ra',x,false)}
 
       <div class="section-label">Destinatario (Spett.le)</div>
       <div class="field col2"><label>Richiama un cliente</label><div class="with-add"><select id="ra-cliente" data-ent="clienti" onchange="raPickCliente(this)">${cliOpts}</select>${qaBtn("quickAddInto('clienti','ra-cliente',{},()=>raPickCliente(document.getElementById('ra-cliente')))")}</div></div>
-      <div class="field col2"><label>Ditta</label><input id="ra-ditta" value="${esc(x.ditta||'')}"></div>
+      <div class="field col2"><label>Ditta</label><input id="ra-ditta" value="${esc(x.ditta||'')}" onchange="raNumAggiorna('ra')"></div>
       <div class="field col2"><label>Indirizzo</label><input id="ra-ind" value="${esc(x.indirizzo||'')}"></div>
       <div class="field"><label>CAP</label><input id="ra-cap" value="${esc(x.cap||'')}"></div>
       <div class="field"><label>Città</label><input id="ra-citta" value="${esc(x.citta||'')}"></div>
@@ -5079,7 +5180,9 @@ function openContrattoRAStd(id){
       titolo:v('ra-titolo'),sottotitolo:v('ra-sottotitolo'),oggetto:v('ra-oggetto'),datiR10:v('ra-r10'),auaMod:v('ra-auamod'),
       modalitaConferimento:v('ra-modal'),condizioni1:v('ra-cond1'),documenti:v('ra-docs'),ubicazione:v('ra-ubic'),garanzia:v('ra-gar'),
       pagamentoLegale:v('ra-paglegale'),condizioni2:v('ra-cond2'),art1341:v('ra-1341'),piePagina:v('ra-pie'),
+      termineFirma:v('ra-termfirma'),dataFirma:v('ra-datafirma'),
       allegati:raFiles.map(f=>({...f}))};
+    if(!raControllaNumeroFirma(data))return false;
     data.contrattoId=raSyncContratto(data,document.getElementById('ra-contratto').value);
     if(data.clienteId){const mid=conferimentoMaterialeId();prezzi.forEach(p=>addMaterialeToClienteListinoUM(data.clienteId,mid,p.um,p.prezzo));}
     if(id){const i=S.contrattiRA.findIndex(s=>s.id===id);S.contrattiRA[i]=data;}else S.contrattiRA.push(data);
@@ -5143,6 +5246,7 @@ function printContrattoRA(id,recBianco){
       <div>Roma, lì ${raLinea(x.data?dmy(x.data):'',150)}</div>
       <div>Contratto n° ${raLinea(raNum(x),110)} · Pagine n° <span class="ra-fill" id="ra-pagine-val" style="min-width:40px">${esc(x.pagine||x.pagineCalc||'')}</span></div>
     </div>
+    ${x.termineFirma?raValiditaTesta(x):''}
     <div class="ra-title">${esc(x.titolo)}</div>
     <div class="ra-sub">${esc(x.sottotitolo)}</div>
     <div class="ra-box">
@@ -5176,6 +5280,7 @@ function printContrattoRA(id,recBianco){
     <div class="ra-row">Pagato con la seguente modalità: ${raLinea(x.pagamento,300)}</div>
     <p class="ra-p">${esc(x.pagamentoLegale)}</p>
     ${raPunti(x.condizioni2,raNumPunti(x.condizioni1)+1)}
+    ${x.termineFirma?raValiditaHtml(x,false):''}
     <div class="ra-firma">PER ACCETTAZIONE — Soc. Cava Basalto Laghetto S.r.l.</div>
     <div class="ra-firma-line"></div><div class="ra-firma-cap">(firma del cliente)</div>
     <p class="ra-p">${esc(x.art1341)}</p>
@@ -5264,7 +5369,7 @@ function openConferimento(id,preset){
   const body=`<div class="form-grid">
     <div class="field col2"><label>Contratto R.A. con anticipo (facoltativo)</label><select id="cf-ra" onchange="cfRaChange()">${raOpts}</select>
       <span class="hint">Collegando il formulario al contratto, le tonnellate entrano nel rendiconto mensile e nelle rate.</span></div>
-    <div class="field col2" id="cf-om-wrap" style="${x.raId?'':'display:none'}"><label>Cantiere (omologa)</label><select id="cf-om" onchange="cfOmChange()"></select></div>
+    <div class="field col2" id="cf-om-wrap" style="${x.raId?'':'display:none'}"><label>Cantiere (luogo di produzione sul formulario)</label><select id="cf-om" onchange="cfOmChange()"></select></div>
     <div class="field"><label>Data</label><input id="cf-data" type="date" value="${x.data||''}"></div>
     <div class="field"><label>Formulario (FIR) n°</label><input id="cf-fir" value="${esc(x.fir||'')}" placeholder="Numero del formulario"></div>
     <div class="field"><label>Trasportatore</label><input id="cf-trasp" value="${esc(x.trasportatore||'')}"></div>
@@ -5305,7 +5410,7 @@ function cfRaChange(keep){
   const wrap=document.getElementById('cf-om-wrap'),sel=document.getElementById('cf-om');if(!wrap||!sel)return;
   wrap.style.display=ra?'':'none';
   const cur=keep||sel.value;
-  sel.innerHTML=ra?((ra.omologhe||[]).length?(ra.omologhe||[]).map(o=>`<option value="${o.id}" ${o.id===cur?'selected':''}>${esc(o.numero||'')} — ${esc(o.cantiere||'')}</option>`).join(''):'<option value="">— nessun cantiere nel contratto —</option>'):'';
+  sel.innerHTML=ra?((ra.omologhe||[]).length?(ra.omologhe||[]).map(o=>`<option value="${o.id}" ${o.id===cur?'selected':''}>${esc(o.cantiere||'')}${o.numero?' · omologa '+esc(o.numero):''}</option>`).join(''):'<option value="">— nessun cantiere nel contratto —</option>'):'';
   if(ra){const um=document.getElementById('cf-um');if(um&&[...um.options].some(o=>o.value==='Tonnellate'))um.value='Tonnellate';
     const eer=document.getElementById('cf-eer');if(eer&&ra.codiceCer)eer.value=ra.codiceCer;
     if(!keep)cfOmChange();}
@@ -7941,6 +8046,7 @@ function pdfContrattoRA(x){
   const fl=pdfFlow(pdf,y+2);
   pdf.setDrawColor(29,78,137);pdf.line(PDFM,fl.y,PDFRight,fl.y);fl.gap(4);
   pdfPara(pdf,fl,`Roma, lì ${dmy(x.data)}          Contratto n° ${raNum(x)}          Pagine n° ${x.pagine||x.pagineCalc||''}`,{size:8.5,color:[60,60,60]});
+  if(x.termineFirma)pdfPara(pdf,fl,`Proposta valida se firmata e restituita entro il ${dmy(x.termineFirma)}`,{size:8.5,bold:true,color:[29,78,137]});
   fl.gap(3);
   pdfPara(pdf,fl,x.titolo,{size:14,bold:true});
   pdfPara(pdf,fl,x.sottotitolo,{size:8.5,color:[70,70,70]});fl.gap(3);
@@ -7975,6 +8081,7 @@ function pdfContrattoRA(x){
   pdfPara(pdf,fl,`Pagato con la seguente modalità: ${x.pagamento||'______________________'}`,{size:9});fl.gap(1);
   pdfPara(pdf,fl,x.pagamentoLegale,{size:9});fl.gap(2);
   pdfLista(pdf,fl,x.condizioni2,raNumPunti(x.condizioni1)+1);
+  if(x.termineFirma){pdfH2(pdf,fl,'Validità della proposta e data della firma');raValiditaParagrafi(x,false).forEach(p=>{pdfPara(pdf,fl,p,{size:9});fl.gap(1);});}
   // firme (non spezzate)
   const firma=()=>{fl.ensure(26);fl.gap(4);
     pdfPara(pdf,fl,'PER ACCETTAZIONE — Soc. Cava Basalto Laghetto S.r.l.',{size:9,bold:true});
@@ -8276,8 +8383,8 @@ function stampaRegistroContrattiRA(){
   let rows=[...S.contrattiRA];
   const term=(searchTerm.contrattiRA||'').toLowerCase().trim();
   if(term)rows=rows.filter(x=>[raNum(x),x.ditta,x.cantiere,x.produttore].filter(Boolean).join(' ').toLowerCase().includes(term));
-  rows.sort((a,b)=>(a.anno-b.anno)||(a.numero-b.numero));
-  const sotto='Contratti per il conferimento di terre e rocce da scavo — EER 17.05.04';
+  rows.sort((a,b)=>(a.data||'').localeCompare(b.data||'')||String(a.ditta||'').localeCompare(String(b.ditta||''))||(a.numero-b.numero));
+  const sotto='Contratti per il conferimento di terre e rocce da scavo — EER 17.05.04 · numerazione per cliente';
   const html=`<div class="doc">
     ${registroHead('REGISTRO CONTRATTI RECUPERO AMBIENTALE',sotto)}
     <table class="goods"><thead><tr><th>N.</th><th>Data</th><th style="text-align:left">Ditta</th><th style="text-align:left">Cantiere</th><th>Prezzo</th><th>Quantità</th><th style="text-align:left">Pagamento</th></tr></thead>

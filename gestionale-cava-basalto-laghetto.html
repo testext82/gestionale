@@ -3747,7 +3747,7 @@ function renderContrattiRA(c){
         : rows.length===0 ? emptyState('search','Nessun risultato','Cambia il termine di ricerca.')
         : `<table><thead><tr><th>N.</th><th>Data</th><th>Ditta</th><th>Cantiere</th><th class="num">Prezzo</th><th class="num">Quantità</th><th>Allegati</th><th></th></tr></thead>
           <tbody>${rows.map(x=>`<tr>
-            <td class="strong">${esc(raNum(x)||'—')}${raIsAnt(x)?`<div><span class="pill accent">${x.condAUA?'Con anticipo · AUA':'Con anticipo'}</span>${x.stato==='chiuso'?(raCondStato(x)==='sciolto'?'':' <span class="pill grey">Chiuso</span>'):''}${raCondPill(x)}${raFirmaPill(x)}</div>`:(raFirmaPill(x)?`<div>${raFirmaPill(x)}</div>`:'')}</td>
+            <td class="strong">${esc(raNum(x)||'—')}${raIsAnt(x)?`<div><span class="pill accent">${x.condAUA?'Con anticipo · AUA':'Con anticipo'}</span>${x.stato==='chiuso'?(raCondStato(x)==='sciolto'?'':(raPropostaChiusa(x)?raPropostaChiusaPill(x):' <span class="pill grey">Chiuso</span>')):''}${raCondPill(x)}${raFirmaPill(x)}</div>`:(raFirmaPill(x)?`<div>${raFirmaPill(x)}</div>`:'')}</td>
             <td class="sub">${x.data?dmy(x.data):'—'}</td>
             <td>${esc(x.ditta||'—')}</td>
             <td class="sub">${raIsAnt(x)?(()=>{const n=(x.omologhe||[]).length;return n?n+(n===1?' cantiere':' cantieri'):'nessun cantiere';})():esc(x.cantiere||'—')}</td>
@@ -4062,7 +4062,13 @@ function raIsAnt(x){return !!x&&x.tipo==='anticipo';}
 function raModAuaTxt(v){v=String(v||'').trim();return v?', aggiornata per modifica non sostanziale con '+esc(v):'';}
 function raModAuaDefault(){return String((S.azienda||{}).auaModifica||'').trim();}
 function raIsCond(x){return raIsAnt(x)&&!!x.condAUA;}
-function raCondEfficacia(x){return (x&&x.efficacia&&x.efficacia.data)||'';}
+/* Data di efficacia: PEC al cliente con determina + garanzie. Se la PEC è partita prima della firma,
+   il contratto è efficace dal giorno della firma; finché non è firmato non è efficace. */
+function raCondEfficacia(x){
+  const d=(x&&x.efficacia&&x.efficacia.data)||'';if(!d)return '';
+  if(raInAttesaFirma(x))return '';
+  const f=raDataFirma(x);return f&&f>d?f:d;
+}
 function raCondTermineBase(x){return raAddMonthsIso(raDataFirma(x)||today(),num(x.condMesi)||6);}
 /* Proroghe del termine (elenco x.condProroghe; i vecchi dati in x.condProroga si leggono come prima proroga) */
 function raProroghe(x){
@@ -4079,88 +4085,183 @@ function raCondTermine(x){const v=raProrogaValida(x);return v?v.data:raCondTermi
 /* 'efficace' | 'attesa' | 'scaduta' | 'sciolto' */
 function raCondStato(x){
   if(!raIsCond(x))return '';
-  if(x.stato==='chiuso'&&x.chiusura&&['condizione','diniego'].includes(x.chiusura.motivo))return 'sciolto';
+  if(x.stato==='chiuso'&&x.chiusura&&(['condizione','diniego'].includes(x.chiusura.motivo)||raPropostaChiusa(x)))return 'sciolto';
   if(raCondEfficacia(x))return 'efficace';
   return raCondTermine(x)<today()?'scaduta':'attesa';
 }
 function raCondPill(x){
   const s=raCondStato(x);if(!s||s==='efficace')return '';
-  if(s==='sciolto')return ' <span class="pill grey">Sciolto</span>';
+  if(s==='sciolto')return raPropostaChiusa(x)?raPropostaChiusaPill(x):' <span class="pill grey">Sciolto</span>';
   return s==='scaduta'?` <span class="pill danger" title="Termine della condizione: ${dmy(raCondTermine(x))}">Termine AUA scaduto</span>`
     :` <span class="pill warn" title="Termine della condizione: ${dmy(raCondTermine(x))}">In attesa AUA</span>`;
 }
 function raCondBlocco(x){
   if(!raIsCond(x)||x.stato==='chiuso')return '';
-  const eff=raCondEfficacia(x),term=raCondTermine(x),btn=(lab,fn,cls)=>`<button type="button" class="btn sm ${cls||''}" onclick="${fn}">${lab}</button>`;
-  if(eff){const e=x.efficacia||{};
-    return `<div class="note">${svg(IC.shield)}<div><b>Contratto efficace dal ${dmy(eff)}</b> — ${e.modo==='silenzio'?'modifica AUA efficace per decorso dei 60 giorni':'determinazione di aggiornamento dell\'AUA'}${e.rif?': '+esc(e.rif):''}${e.garanzie||e.fideiussione?' · garanzie finanziarie prestate':''}. Da questa data contano conferimenti, quantitativo e mesi senza scarichi.
+  const eff=raCondEfficacia(x),btn=(lab,fn,cls)=>`<button type="button" class="btn sm ${cls||''}" onclick="${fn}">${lab}</button>`;
+  if(eff){const e=x.efficacia||{},prima=e.data&&e.data<eff;
+    return `<div class="note">${svg(IC.shield)}<div><b>Contratto efficace dal ${dmy(eff)}</b> — ${e.modo==='silenzio'?'modifica AUA efficace per decorso dei 60 giorni':'determinazione di aggiornamento dell\'AUA'}${e.rif?': '+esc(e.rif):''}${e.garanzie||e.fideiussione?' · garanzie finanziarie prestate':''}${prima?` (comunicata il ${dmy(e.data)}, prima della firma: l'efficacia parte dalla firma)`:''}. Da questa data contano conferimenti, quantitativo e mesi senza scarichi.
       <button class="linklike" onclick="raAuaTesto('${x.id}','efficacia')">testo della comunicazione</button> · <button class="linklike" onclick="raAntCondAnnullaEfficacia('${x.id}')">annulla</button></div></div>`;}
-  if(raInAttesaFirma(x))
-    return `<div class="note">${svg(IC.shield)}<div><b>Condizione AUA: parte dalla firma.</b> Il contratto non è ancora firmato dal cliente: i ${num(x.condMesi)||6} mesi per la modifica dell'AUA si contano dalla data di firma. Comunicazione AUA e proroga si registrano dopo la firma.</div></div>`;
-  const g=raGiorni(today(),term),pv=raProrogaValida(x),pp=raProrogaInAttesa(x),det=x.auaDetermina;
+  const det=x.auaDetermina,mesi=num(x.condMesi)||6;
+  const detTxt=det?`<div style="margin-top:6px">Determinazione ricevuta${det.rif?': '+esc(det.rif):''} — comunicata al cliente il ${dmy(det.data)}. <b>Mancano le garanzie finanziarie</b>: quando le hai, registra la comunicazione con le garanzie. <button class="linklike" onclick="raAuaTesto('${x.id}','determina')">testo della comunicazione</button></div>`:'';
+  if(raInAttesaFirma(x)){const e=x.efficacia;
+    return `<div class="note">${svg(IC.shield)}<div style="flex:1"><b>Condizione AUA: ${mesi} mesi dalla firma</b> — non ancora partiti, perché il contratto non è firmato.
+      ${e?`<div style="margin-top:6px"><span class="pill ok">Condizione già avverata</span> Determinazione${e.rif?' ('+esc(e.rif)+')':''} e garanzie comunicate al cliente il ${dmy(e.data)}: il contratto sarà <b>efficace dal giorno della firma</b>. <button class="linklike" onclick="raAuaTesto('${x.id}','efficacia')">testo della comunicazione</button> · <button class="linklike" onclick="raAntCondAnnullaEfficacia('${x.id}')">annulla</button></div>`:detTxt}
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
+        ${e?'':btn('Comunicazione AUA al cliente',`raAntCondEfficaciaDialog('${x.id}')`,'primary')}
+        ${e?'':btn('Proroga del termine AUA',`raAntCondProroga('${x.id}')`)}
+      </div></div></div>`;}
+  const term=raCondTermine(x),g=raGiorni(today(),term),pv=raProrogaValida(x),pp=raProrogaInAttesa(x);
   return `<div class="note" style="${g<0?'border-color:var(--danger)':''}">${svg(IC.shield)}<div style="flex:1"><b>In attesa della modifica non sostanziale dell'AUA</b>${x.auaComunicazione?' ('+esc(x.auaComunicazione)+')':''}.
       Conferimenti non ancora possibili. Termine della condizione: <b>${dmy(term)}</b>${pv?` (prorogato con accordo del ${dmy(pv.accordo)})`:''} — ${g<0?`<span class="pill danger">scaduto da ${-g} giorni</span>`:`fra ${g} giorni`}.
-      ${det?`<div style="margin-top:6px">Determinazione ricevuta${det.rif?': '+esc(det.rif):''} — comunicata al cliente il ${dmy(det.data)}. <b>Mancano le garanzie finanziarie</b>: quando le hai, registra la comunicazione di efficacia. <button class="linklike" onclick="raAuaTesto('${x.id}','determina')">testo della comunicazione</button></div>`:''}
+      ${detTxt}
       ${pp?`<div style="margin-top:6px"><span class="pill warn">Proroga proposta</span> al <b>${dmy(pp.data)}</b>: vale solo quando l'accordo è firmato da entrambe le parti, ${pp.da>=today()?'entro il '+dmy(pp.da):'<b>il termine è già scaduto il '+dmy(pp.da)+'</b>'}.
         <button class="linklike" onclick="printRaProroga('${x.id}','${pp.id}')">stampa l'accordo</button> · <button class="linklike" onclick="raProrogaTesto('${x.id}','${pp.id}')">testo della PEC</button> · <button class="linklike" onclick="raAntCondProroga('${x.id}','${pp.id}')">registra la firma</button></div>`:''}
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
         ${btn('Comunicazione AUA al cliente',`raAntCondEfficaciaDialog('${x.id}')`,'primary')}
-        ${btn(pp?'Proroga in corso':'Proroga del termine',`raAntCondProroga('${x.id}'${pp?`,'${pp.id}'`:''})`)}
+        ${btn(pp?'Proroga in corso':'Proroga del termine AUA',`raAntCondProroga('${x.id}'${pp?`,'${pp.id}'`:''})`)}
         ${btn('Condizione non avverata',`raAntCondNonAvverata('${x.id}')`,g<0?'danger':'')}
       </div></div></div>`;
 }
-/* ---- Comunicazione AUA al cliente: due casi ----
-   1) solo determinazione di aggiornamento dell'AUA: comunicazione informativa, il contratto resta in attesa;
-   2) determinazione + garanzie finanziarie: la condizione si avvera, il contratto è efficace dalla data della PEC.
-   Il testo si mostra nel gestionale per copiarlo e incollarlo nella PEC (niente programma di posta). */
+/* ---- Comunicazione AUA al cliente: due casi, prima o dopo la firma ----
+   1) solo determinazione: comunicazione informativa, il contratto resta in attesa delle garanzie;
+   2) determinazione + garanzie: la condizione si avvera. Dopo la firma il contratto è efficace dalla data della PEC;
+      prima della firma sarà efficace dal giorno della firma.
+   Il testo si mostra nel gestionale per copiarlo nella PEC (niente programma di posta). */
 function raAntCondEfficaciaDialog(id){
   const x=S.contrattiRA.find(s=>s.id===id);if(!raIsCond(x))return;
-  if(raInAttesaFirma(x)){toast('Prima registra la firma del contratto: la condizione AUA parte da lì');return;}
-  const term=raCondTermine(x),det=x.auaDetermina||{};
-  const chk=(idc,lab,hint,on)=>`<div class="field col2"><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="${idc}" ${on?'checked':''} style="width:auto" onchange="raAuaDialogAggiorna()"> ${lab}</label>${hint?`<span class="hint">${hint}</span>`:''}</div>`;
-  const body=`<div class="note">${svg(IC.shield)}<div>Registra la <b>PEC con cui informi il cliente</b> sulla modifica dell'AUA. La condizione dell'art. 1-bis si avvera solo quando ci sono <b>sia la determinazione sia le garanzie finanziarie</b> (fideiussione): da quella PEC partono conferimenti, quantitativo massimo e mesi senza scarichi. Termine della condizione: ${dmy(term)}.</div></div>
-    <div class="form-grid">
+  const prima=raInAttesaFirma(x),term=prima?'':raCondTermine(x),det=x.auaDetermina||{};
+  const body=`<div class="note">${svg(IC.shield)}<div>Registra la <b>PEC con cui informi il cliente</b> sulla modifica dell'AUA. La condizione dell'art. 1-bis si avvera solo quando ci sono <b>sia la determinazione sia le garanzie finanziarie</b> (fideiussione). ${prima?`<b>Il contratto non è ancora firmato</b> (proposta valida fino al ${dmy(x.termineFirma)}): se la condizione si avvera prima della firma, il contratto sarà efficace dal giorno della firma.`:`Dalla PEC con determinazione e garanzie partono conferimenti, quantitativo massimo e mesi senza scarichi. Termine della condizione: ${dmy(term)}.`}</div></div>
+    <div class="form-grid" data-prima="${prima?1:0}" id="rce-grid">
       <div class="field"><label>Data della PEC al cliente</label><input id="rce-data" type="date" value="${today()}"></div>
       <div class="field"></div>
       <div class="field col2"><label>Determinazione di aggiornamento dell'AUA</label><input id="rce-rif" value="${esc(det.rif||'')}" placeholder="Es. determinazione n. … del …"></div>
-      ${chk('rce-gar','Ho anche le garanzie finanziarie richieste (fideiussione)','I dati della polizza non vengono registrati né scritti nella comunicazione al cliente.',false)}
+      <div class="field col2"><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="rce-gar" style="width:auto" onchange="raAuaDialogAggiorna()"> Ho anche le garanzie finanziarie richieste (fideiussione)</label>
+        <span class="hint">I dati della polizza non vengono registrati né scritti nella comunicazione al cliente.</span></div>
       <div class="field col2"><div id="rce-esito" class="sub"></div></div>
     </div>`;
   openModal('Comunicazione AUA · contratto '+raNum(x),body,()=>{
     const data=document.getElementById('rce-data').value||today(),rif=document.getElementById('rce-rif').value.trim(),gar=document.getElementById('rce-gar').checked;
     if(!rif){toast('Inserisci gli estremi della determinazione di aggiornamento dell\'AUA');return false;}
-    if(data<raDataFirma(x)){toast('La data è precedente alla firma del contratto');return false;}
-    if(data>term){toast(`La data è successiva al termine della condizione (${dmy(term)}): registra prima la proroga firmata`);return false;}
+    if(x.data&&data<x.data){toast('La data è precedente alla data del contratto');return false;}
+    if(!prima&&data>term){toast(`La data è successiva al termine della condizione (${dmy(term)}): registra prima la proroga firmata`);return false;}
+    const pf=prima||!!(x.dataFirma&&data<x.dataFirma);
     if(!gar){
-      x.auaDetermina={data,rif,registrata:today()};
+      x.auaDetermina={data,rif,registrata:today(),primaFirma:pf};
       logAction('Contratto R.A. '+raNum(x),`determinazione AUA comunicata al cliente il ${dmy(data)} (${rif}); in attesa delle garanzie`);
       persist();render();toast('Determinazione registrata: il contratto resta in attesa delle garanzie');
       setTimeout(()=>raAuaTesto(x.id,'determina'),0);return true;
     }
-    x.efficacia={data,modo:'aggiornamento',rif,garanzie:true,registrata:today()};
-    logAction('Contratto R.A. '+raNum(x)+' efficace',`dal ${dmy(data)} · modifica AUA${rif?' '+rif:''}`);
-    persist();render();toast('Contratto efficace dal '+dmy(data)+': da ora si possono registrare i formulari');
+    x.efficacia={data,modo:'aggiornamento',rif,garanzie:true,registrata:today(),primaFirma:pf};
+    logAction('Contratto R.A. '+raNum(x)+(prima?' — condizione avverata prima della firma':' efficace'),`PEC del ${dmy(data)} · modifica AUA${rif?' '+rif:''}`);
+    persist();render();toast(prima?'Condizione avverata: il contratto sarà efficace dal giorno della firma':'Contratto efficace dal '+dmy(data)+': da ora si possono registrare i formulari');
     setTimeout(()=>raAuaTesto(x.id,'efficacia'),0);return true;
   },{submitLabel:'Registra e mostra il testo'});
   raAuaDialogAggiorna();
 }
 function raAuaDialogAggiorna(){
-  const g=document.getElementById('rce-gar'),el=document.getElementById('rce-esito');if(!g||!el)return;
+  const g=document.getElementById('rce-gar'),el=document.getElementById('rce-esito'),gr=document.getElementById('rce-grid');if(!g||!el)return;
+  const prima=gr&&gr.dataset.prima==='1';
   el.innerHTML=g.checked
-    ?'<b>Determinazione + garanzie:</b> la condizione si avvera e il contratto diventa <b>efficace</b> dalla data della PEC. Ti preparo il testo della comunicazione di efficacia.'
-    :'<b>Solo determinazione:</b> il contratto <b>resta in attesa</b> delle garanzie. Ti preparo il testo per informare il cliente; quando avrai la fideiussione registrerai la comunicazione di efficacia.';
+    ?(prima?'<b>Determinazione + garanzie, prima della firma:</b> la condizione è già avverata; il contratto sarà <b>efficace dal giorno della firma</b>. Ti preparo il testo per il cliente (utile anche per sollecitare la firma).'
+      :'<b>Determinazione + garanzie:</b> la condizione si avvera e il contratto diventa <b>efficace</b> dalla data della PEC. Ti preparo il testo della comunicazione di efficacia.')
+    :'<b>Solo determinazione:</b> il contratto <b>resta in attesa</b> delle garanzie. Ti preparo il testo per informare il cliente; quando avrai la fideiussione registrerai la comunicazione con le garanzie.';
 }
 function raAuaComunicazione(x,tipo){
-  const c=clienteById(x.clienteId)||{},nn=raNum(x),rs=c.ragioneSociale||x.ditta||'';
+  const c=clienteById(x.clienteId)||{},nn=raNum(x),rs=c.ragioneSociale||x.ditta||'',pec=String((S.azienda||{}).pec||'').trim();
   const com=x.auaComunicazione?' comunicata con '+x.auaComunicazione:'';
-  const rif=tipo==='efficacia'?((x.efficacia||{}).rif||''):((x.auaDetermina||{}).rif||'');
-  const intro=`Spett.le ${rs},\n\ncon riferimento al contratto con anticipo n. ${nn} del ${dmy(x.data)}, `;
+  const rec=tipo==='efficacia'?(x.efficacia||{}):(x.auaDetermina||{}),rif=rec.rif||'',prima=!!rec.primaFirma;
+  const rifTxt=`la determinazione di aggiornamento dell'Autorizzazione Unica Ambientale${rif?' ('+rif+')':''} relativa alla modifica non sostanziale${com}`;
+  const intro=`Spett.le ${rs},\n\ncon riferimento ${prima?'alla nostra proposta di contratto':'al contratto'} con anticipo n. ${nn} del ${dmy(x.data)}, `;
+  const firma=prima?`\n\nVi ricordiamo che la proposta è valida fino al ${dmy(x.termineFirma)}: per accettarla basta restituirci il contratto firmato all'indirizzo PEC ${pec||'della società'}, con firma digitale oppure in scansione (in questo caso ci farete avere poi l'originale).`:'';
   const chiusura='\n\nIn allegato la determinazione di aggiornamento dell\'A.U.A.\n\nCordiali saluti\nCava Basalto Laghetto S.r.l.';
-  if(tipo==='efficacia'){const d=dmy((x.efficacia||{}).data);
+  if(tipo==='efficacia'){
+    if(prima)return {to:c.pec||c.email||'',oggetto:`Proposta di contratto n. ${nn} — condizione AUA già avverata`,
+      corpo:intro+`vi comunichiamo che l'autorità competente ha adottato ${rifTxt} e che sono state prestate le garanzie finanziarie richieste. La condizione sospensiva dell'art. 1-bis è quindi già avverata.\n\nIl contratto sarà efficace dal giorno in cui riceveremo il contratto firmato: da quel giorno decorrono i conferimenti, il quantitativo massimo e il termine dell'art. 3. I conferimenti potranno iniziare dopo l'accredito dell'anticipo e la nostra accettazione della scheda di omologa del cantiere (Allegato A) con i documenti dell'art. 4.`+firma+chiusura};
     return {to:c.pec||c.email||'',oggetto:`Contratto con anticipo n. ${nn} — avveramento della condizione (modifica non sostanziale A.U.A.)`,
-      corpo:intro+`vi comunichiamo che l'autorità competente ha adottato la determinazione di aggiornamento dell'Autorizzazione Unica Ambientale${rif?' ('+rif+')':''} relativa alla modifica non sostanziale${com} e che sono state prestate le garanzie finanziarie richieste.\n\nAi sensi dell'art. 1-bis del contratto, la condizione sospensiva si è avverata e il contratto è efficace dalla data di questa comunicazione (${d}). Da questa data decorrono i conferimenti, il quantitativo massimo e il termine dell'art. 3.\n\nPotete iniziare i conferimenti dopo averci inviato la scheda di omologa del cantiere (Allegato A) con i documenti dell'art. 4 e aver ricevuto la nostra accettazione.`+chiusura};}
-  return {to:c.pec||c.email||'',oggetto:`Contratto con anticipo n. ${nn} — aggiornamento sulla modifica non sostanziale dell'A.U.A.`,
-    corpo:intro+`vi informiamo che l'autorità competente ha adottato la determinazione di aggiornamento dell'Autorizzazione Unica Ambientale${rif?' ('+rif+')':''} relativa alla modifica non sostanziale${com}.\n\nStiamo completando la costituzione delle garanzie finanziarie richieste. Come previsto dall'art. 1-bis del contratto, la condizione si avvera quando sono presenti sia la determinazione sia le garanzie: vi invieremo una successiva PEC con la data da cui il contratto diventa efficace e potranno iniziare i conferimenti. Fino ad allora non possiamo accettare carichi in esecuzione del contratto.\n\nNel frattempo potete già inviarci la scheda di omologa (Allegato A) dei cantieri che intendete attivare, con i documenti dell'art. 4, così da essere pronti dal primo giorno.`+chiusura};
+      corpo:intro+`vi comunichiamo che l'autorità competente ha adottato ${rifTxt} e che sono state prestate le garanzie finanziarie richieste.\n\nAi sensi dell'art. 1-bis del contratto, la condizione sospensiva si è avverata e il contratto è efficace dalla data di questa comunicazione (${dmy(rec.data)}). Da questa data decorrono i conferimenti, il quantitativo massimo e il termine dell'art. 3.\n\nPotete iniziare i conferimenti dopo averci inviato la scheda di omologa del cantiere (Allegato A) con i documenti dell'art. 4 e aver ricevuto la nostra accettazione.`+chiusura};}
+  return {to:c.pec||c.email||'',oggetto:`${prima?'Proposta di contratto':'Contratto con anticipo'} n. ${nn} — aggiornamento sulla modifica non sostanziale dell'A.U.A.`,
+    corpo:intro+`vi informiamo che l'autorità competente ha adottato ${rifTxt}.\n\nStiamo completando la costituzione delle garanzie finanziarie richieste. Come previsto dall'art. 1-bis, la condizione si avvera quando sono presenti sia la determinazione sia le garanzie: ve lo comunicheremo con una successiva PEC${prima?'.':', con la data da cui il contratto diventa efficace e potranno iniziare i conferimenti. Fino ad allora non possiamo accettare carichi in esecuzione del contratto.'}\n\nNel frattempo potete già inviarci la scheda di omologa (Allegato A) dei cantieri che intendete attivare, con i documenti dell'art. 4, così da essere pronti dal primo giorno.`+firma+chiusura};
+}
+/* ---- Proposta in attesa di firma (contratti con anticipo): proroga della validità, chiusura, firma tardiva ---- */
+function raPropostaChiusa(x){return !!(x&&x.stato==='chiuso'&&x.chiusura&&String(x.chiusura.motivo||'').startsWith('proposta_'));}
+function raPropostaChiusaPill(x){const m=(x.chiusura||{}).motivo;return ` <span class="pill grey">${{proposta_revocata:'Proposta ritirata',proposta_scaduta:'Proposta non firmata',proposta_rifiutata:'Proposta rifiutata',proposta_diniego:'Proposta ritirata (AUA)'}[m]||'Proposta chiusa'}</span>`;}
+function raPropostaBlocco(x){
+  if(!raIsAnt(x)||!raInAttesaFirma(x))return '';
+  const scad=x.termineFirma<today(),btn=(lab,fn)=>`<button type="button" class="btn sm" onclick="${fn}">${lab}</button>`,st=x.termineFirmaStorico||[];
+  return `<div class="note" style="${scad?'border-color:var(--danger)':''}">${svg(IC.contract)}<div style="flex:1"><b>Proposta in attesa di firma</b> — valida fino al <b>${dmy(x.termineFirma)}</b>${st.length?` (prorogata; prima era il ${dmy(st[st.length-1].da)})`:''}${scad?' <span class="pill danger">scaduta</span> Una firma arrivata dopo vale solo se la accetti dandone subito avviso al cliente.':''}
+      Quando ricevi il contratto firmato premi «Crea fattura alla firma»: ti chiede il giorno della firma.
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">${btn('Proroga la validità della proposta',`raPropostaProroga('${x.id}')`)}${btn('Chiudi la proposta',`raPropostaChiudi('${x.id}')`)}</div></div></div>`;
+}
+function raPropostaProroga(id){
+  const x=S.contrattiRA.find(s=>s.id===id);if(!x||!raInAttesaFirma(x))return;
+  const old=x.termineFirma,scad=old<today(),def=raAddDaysIso(scad?today():old,15);
+  openModal('Proroga della validità · proposta '+raNum(x),`<div class="note">${svg(IC.calendar)}<div>La proposta è valida fino al <b>${dmy(old)}</b>${scad?' ed è <b>già scaduta</b>: la proroga vale come nuova proposta alle stesse condizioni':''}. Prima della firma puoi prorogarla da solo, senza firma del cliente: basta comunicarglielo via PEC. Ti preparo il testo.</div></div>
+    <div class="form-grid"><div class="field"><label>Nuova scadenza (firma entro il)</label><input id="rpp-data" type="date" value="${def}"></div></div>`,()=>{
+    const d=document.getElementById('rpp-data').value;
+    if(!d||d<=old||d<today()){toast('La nuova scadenza deve essere successiva al '+dmy(old)+' e non nel passato');return false;}
+    (x.termineFirmaStorico=x.termineFirmaStorico||[]).push({da:old,a:d,il:today(),scaduta:scad});
+    x.termineFirma=d;logAction('Proposta R.A. '+raNum(x),`validità prorogata dal ${dmy(old)} al ${dmy(d)}`);
+    persist();render();setTimeout(()=>raPropostaTesto(x.id,'proroga'),0);return true;
+  },{submitLabel:'Proroga e mostra il testo'});
+}
+const RA_PROPOSTA_CHIUSURA={revocata:'La ritiriamo noi (revoca, art. 1328 c.c.)',scaduta:'È scaduta senza firma',rifiutata:'Il cliente l\'ha rifiutata',diniego:'Ritirata: la modifica AUA è stata negata'};
+function raPropostaChiudi(id){
+  const x=S.contrattiRA.find(s=>s.id===id);if(!x||!raInAttesaFirma(x))return;
+  if(raAntFattura(x)){toast('Il contratto ha già la fattura alla firma: non è più una proposta');return;}
+  const def=x.termineFirma<today()?'scaduta':'revocata';
+  openModal('Chiudi la proposta · '+raNum(x),`<div class="note">${svg(IC.contract)}<div>La proposta non è firmata: chiudendola non ci sono fattura, anticipo o note di credito. Se la ritiri tu (anche per diniego dell'AUA) va comunicato al cliente via PEC: ti preparo il testo. Il contratto resta in archivio e si può riaprire.</div></div>
+    <div class="form-grid">
+      <div class="field col2"><label>Motivo</label><select id="rpc-mot">${Object.entries(RA_PROPOSTA_CHIUSURA).filter(([k])=>k!=='diniego'||raIsCond(x)).map(([k,v])=>`<option value="${k}" ${k===def?'selected':''}>${esc(v)}</option>`).join('')}</select></div>
+      <div class="field"><label>Data</label><input id="rpc-data" type="date" value="${today()}"></div>
+      <div class="field"><label>Note interne</label><input id="rpc-note"></div>
+    </div>`,()=>{
+    const m=document.getElementById('rpc-mot').value,d=document.getElementById('rpc-data').value||today();
+    x.stato='chiuso';x.chiusura={data:d,motivo:'proposta_'+m,note:document.getElementById('rpc-note').value.trim(),tConf:0,tNon:0,nc:0,rest:0};
+    logAction('Proposta R.A. '+raNum(x)+' chiusa',RA_MOTIVI['proposta_'+m]||m);
+    persist();render();toast('Proposta chiusa');
+    if(m==='revocata'||m==='diniego')setTimeout(()=>raPropostaTesto(x.id,m),0);else setTimeout(()=>raAntScheda(x.id),0);
+    return true;
+  },{submitLabel:'Chiudi la proposta'});
+}
+function raPropostaPec(x,tipo){
+  const c=clienteById(x.clienteId)||{},nn=raNum(x),rs=c.ragioneSociale||x.ditta||'',pec=String((S.azienda||{}).pec||'').trim();
+  const intro=`Spett.le ${rs},\n\ncon riferimento alla nostra proposta di contratto con anticipo n. ${nn} del ${dmy(x.data)}, `,fine='\n\nCordiali saluti\nCava Basalto Laghetto S.r.l.';
+  if(tipo==='proroga'){const st=(x.termineFirmaStorico||[]),u=st[st.length-1]||{da:x.termineFirma};
+    return {to:c.pec||c.email||'',oggetto:`Proposta di contratto n. ${nn} del ${dmy(x.data)} — proroga della validità`,
+      corpo:intro+(u.scaduta?`scaduta il ${dmy(u.da)}, vi comunichiamo che la rinnoviamo alle stesse condizioni fino al ${dmy(x.termineFirma)}.`:`valida fino al ${dmy(u.da)}, vi comunichiamo che ne proroghiamo la validità fino al ${dmy(x.termineFirma)}.`)+` Restano invariate tutte le altre condizioni.\n\nPer accettarla basta restituirci il contratto firmato all'indirizzo PEC ${pec||'della società'}, con firma digitale oppure in scansione (in questo caso ci farete avere poi l'originale).`+fine};}
+  if(tipo==='diniego')return {to:c.pec||c.email||'',oggetto:`Proposta di contratto n. ${nn} del ${dmy(x.data)} — ritiro della proposta`,
+    corpo:intro+`vi comunichiamo che l'autorità competente non ha autorizzato la modifica non sostanziale dell'A.U.A. su cui si basa la condizione dell'art. 1-bis. Per questo ritiriamo la proposta (art. 1328 c.c.): non ne derivano obblighi per nessuna delle due parti.`+fine};
+  if(tipo==='tardiva')return {to:c.pec||c.email||'',oggetto:`Contratto con anticipo n. ${nn} del ${dmy(x.data)} — accettazione della firma pervenuta dopo il termine`,
+    corpo:`Spett.le ${rs},\n\nabbiamo ricevuto il ${dmy(x.dataFirma)} il contratto con anticipo n. ${nn} del ${dmy(x.data)} firmato da voi, dopo il termine di validità della proposta (${dmy(x.termineFirma)}).\n\nVi comunichiamo che accettiamo comunque la vostra firma, ai sensi dell'art. 1326, comma 3, c.c.: il contratto è concluso e i termini che il contratto fa partire dalla firma decorrono dal ${dmy(x.dataFirma)}.`+fine};
+  return {to:c.pec||c.email||'',oggetto:`Proposta di contratto n. ${nn} del ${dmy(x.data)} — ritiro della proposta`,
+    corpo:intro+`vi comunichiamo che la ritiriamo (art. 1328 c.c.). Eventuali firme che ci arrivassero dopo questa comunicazione non concludono il contratto.\n\nRestiamo a disposizione per valutare insieme eventuali nuove condizioni.`+fine};
+}
+function raPropostaTesto(id,tipo){const x=S.contrattiRA.find(s=>s.id===id);if(!x)return;
+  const tit={proroga:'PEC di proroga della proposta',revocata:'PEC di ritiro della proposta',diniego:'PEC di ritiro della proposta',tardiva:'Avviso di accettazione della firma tardiva'}[tipo]||'Testo';
+  const nota={proroga:'Copia i testi nella PEC al cliente. Ristampa il contratto (Stampa contratto) se vuoi allegarlo con la nuova scadenza.',tardiva:'Invia subito questa PEC: la firma arrivata dopo il termine vale solo se ne dai immediato avviso al cliente (art. 1326, comma 3, c.c.). Poi crea la fattura alla firma dalla scheda.'}[tipo]||'Copia i testi nella PEC al cliente.';
+  raCopiaDialog(tit+' · '+raNum(x),raPropostaPec(x,tipo),nota);}
+function raFirmaTardivaBlocco(x){
+  if(!raIsAnt(x)||!x.dataFirma||!x.termineFirma||x.dataFirma<=x.termineFirma||x.stato==='chiuso')return '';
+  return `<div class="note">${svg(IC.warning)}<div><b>Firma arrivata dopo il termine</b> (ricevuta il ${dmy(x.dataFirma)}, proposta valida fino al ${dmy(x.termineFirma)}). Per accettarla devi darne subito avviso al cliente (art. 1326, comma 3, c.c.). <button class="linklike" onclick="raPropostaTesto('${x.id}','tardiva')">testo dell'avviso</button></div></div>`;
+}
+function raFirmaTardivaTesto(id){raPropostaTesto(id,'tardiva');}
+/* Prima della firma il termine della condizione si cambia modificando la proposta (mesi dalla firma), senza accordo */
+function raCondMesiDialog(id){
+  const x=S.contrattiRA.find(s=>s.id===id);if(!raIsCond(x)||!raInAttesaFirma(x))return;
+  const n=num(x.condMesi)||6;
+  openModal('Termine della condizione AUA · proposta '+raNum(x),`<div class="note">${svg(IC.calendar)}<div>Il contratto non è ancora firmato: il termine della condizione (<b>${n} mesi dalla firma</b>) non è ancora partito e non serve un accordo di proroga. Puoi allungarlo modificando la proposta: ti preparo il testo della PEC; ristampa il contratto e allegalo, perché il cliente firmi la versione aggiornata.</div></div>
+    <div class="form-grid"><div class="field"><label>Nuovo termine: mesi dalla firma</label><input id="rcm-mesi" type="number" min="${n+1}" value="${n+3}"></div></div>`,()=>{
+    const m=parseInt(document.getElementById('rcm-mesi').value)||0;
+    if(m<=n){toast('Indica più di '+n+' mesi');return false;}
+    (x.condMesiStorico=x.condMesiStorico||[]).push({da:n,a:m,il:today()});x.condMesi=m;
+    logAction('Proposta R.A. '+raNum(x),`termine della condizione AUA portato da ${n} a ${m} mesi dalla firma`);
+    persist();render();
+    const c=clienteById(x.clienteId)||{},nn=raNum(x),pec=String((S.azienda||{}).pec||'').trim();
+    setTimeout(()=>raCopiaDialog('PEC con la proposta aggiornata · '+nn,{to:c.pec||c.email||'',oggetto:`Proposta di contratto n. ${nn} del ${dmy(x.data)} — versione aggiornata (termine della condizione AUA)`,
+      corpo:`Spett.le ${c.ragioneSociale||x.ditta||''},\n\ncon riferimento alla nostra proposta di contratto con anticipo n. ${nn} del ${dmy(x.data)}, vi inviamo in allegato la versione aggiornata: il termine dell'art. 1-bis entro cui deve avverarsi la condizione (modifica non sostanziale dell'A.U.A.) passa da ${n} a ${m} mesi dalla firma. Tutte le altre condizioni restano invariate.\n\nQuesta versione sostituisce la precedente. La proposta è valida fino al ${dmy(x.termineFirma)}: per accettarla basta restituirci il contratto aggiornato firmato all'indirizzo PEC ${pec||'della società'}, con firma digitale oppure in scansione (in questo caso ci farete avere poi l'originale).\n\nCordiali saluti\nCava Basalto Laghetto S.r.l.`},
+      'Ristampa il contratto (Stampa contratto → PDF): ora riporta '+m+' mesi. Allegalo alla PEC al posto della versione precedente.'),0);
+    return true;
+  },{submitLabel:'Aggiorna e mostra il testo'});
 }
 function raAuaTesto(id,tipo){const x=S.contrattiRA.find(s=>s.id===id);if(!x)return;
   raCopiaDialog(tipo==='efficacia'?'Comunicazione di efficacia · contratto '+raNum(x):'Comunicazione della determinazione AUA · contratto '+raNum(x),raAuaComunicazione(x,tipo),'Copia i testi nella PEC al cliente e allega la determinazione di aggiornamento dell\'A.U.A.');}
@@ -4190,7 +4291,7 @@ function raAntCondAnnullaEfficacia(id){
 const RA_PROROGA_MOTIVI={determina:'Determinazione AUA non ancora adottata',garanzie:'Determinazione adottata, garanzie in corso',altro:'Altro motivo'};
 function raAntCondProroga(id,pid){
   const x=S.contrattiRA.find(s=>s.id===id);if(!raIsCond(x))return;
-  if(raInAttesaFirma(x)){toast('Prima registra la firma del contratto: il termine della condizione parte da lì');return;}
+  if(raInAttesaFirma(x))return raCondMesiDialog(id);
   const arr=raProroghe(x),p=pid?(arr.find(q=>q.id===pid)||null):raProrogaInAttesa(x);
   const da=p?p.da:raCondTermine(x),mot=p?p.motivo:(x.auaDetermina?'garanzie':'determina');
   const scaduto=da<today();
@@ -4564,9 +4665,10 @@ function raAntScheda(id){
   const perOm={};raAntConf(x).forEach(c=>{const o=c.omologaId||'';(perOm[o]=perOm[o]||{n:0,t:0});perOm[o].n++;perOm[o].t+=confTonnellate(c);});
   const chiuso=x.stato==='chiuso';
   const body=`
-    ${chiuso?`<div class="note">${svg(IC.shield)}<div><b>Contratto ${['condizione','diniego'].includes((x.chiusura||{}).motivo)?'sciolto':'chiuso'}</b> il ${dmy((x.chiusura||{}).data)}${(x.chiusura||{}).motivo?' — '+esc(RA_MOTIVI[(x.chiusura||{}).motivo]||x.chiusura.motivo):''}.</div></div>`:''}
+    ${chiuso?`<div class="note">${svg(IC.shield)}<div><b>${raPropostaChiusa(x)?'Proposta chiusa':'Contratto '+(['condizione','diniego'].includes((x.chiusura||{}).motivo)?'sciolto':'chiuso')}</b> il ${dmy((x.chiusura||{}).data)}${(x.chiusura||{}).motivo?' — '+esc(RA_MOTIVI[(x.chiusura||{}).motivo]||x.chiusura.motivo):''}.</div></div>`:''}
+    ${raPropostaBlocco(x)}
+    ${raFirmaTardivaBlocco(x)}
     ${raCondBlocco(x)}
-    ${raInAttesaFirma(x)?`<div class="note">${svg(IC.contract)}<div><b>Proposta in attesa di firma</b> — valida fino al ${dmy(x.termineFirma)}${x.termineFirma<today()?' (<b>scaduta</b>: una firma arrivata dopo vale solo se la accetti)':''}. Quando ricevi il contratto firmato, crea la fattura alla firma: ti chiede il giorno della firma.</div></div>`:''}
     ${st.avvisi.map(a=>`<div class="note" style="${a.cls==='danger'?'border-color:var(--danger)':''}"><span class="pill ${a.cls}">${a.cls==='ok'?'OK':(a.cls==='danger'?'Attenzione':'Avviso')}</span><div>${esc(a.txt)}</div></div>`).join('')}
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr)">
       ${stat('Tonnellate conferite',qty(st.tConf)+' t',`su ${qty(k.Q)} t · ${Math.floor(pct)}% · restano ${qty(st.tRes)} t`)}
@@ -4622,7 +4724,7 @@ function raAntFatturaFirma(id){
       x.dataFirma=d;
       logAction('Firma del contratto R.A. registrata',raNum(x)+' · '+(x.ditta||'')+' · '+dmy(d));
       persist();render();
-      if(d>x.termineFirma)setTimeout(()=>toast('Firma arrivata dopo il termine: vale solo se la accetti (art. 1326 c.c.)'),600);
+      if(d>x.termineFirma){setTimeout(()=>raFirmaTardivaTesto(id),0);return true;}
       setTimeout(()=>raAntFatturaFirma(id),0);return true;
     },{submitLabel:'Registra la firma e crea la fattura'});
     return;
@@ -4637,7 +4739,8 @@ function raAntFatturaFirma(id){
 }
 
 /* ---- Chiusura ---- */
-const RA_MOTIVI={quantita:'quantitativo massimo raggiunto',inattivita:'mesi senza scarichi (art. 3)',risoluzione:'risoluzione (art. 11)',altro:'altro motivo',
+const RA_MOTIVI={proposta_revocata:'proposta ritirata da Cava Basalto Laghetto (art. 1328 c.c.)',proposta_scaduta:'proposta scaduta senza firma',proposta_rifiutata:'proposta rifiutata dal cliente',proposta_diniego:'proposta ritirata per diniego della modifica AUA',
+  quantita:'quantitativo massimo raggiunto',inattivita:'mesi senza scarichi (art. 3)',risoluzione:'risoluzione (art. 11)',altro:'altro motivo',
   condizione:'condizione AUA non avverata entro il termine (art. 1-bis)',diniego:'diniego della modifica AUA (art. 1-bis)'};
 const RA_MOTIVI_CHIUSURA=['quantita','inattivita','risoluzione','altro'];
 function raAntChiudiDialog(id){
@@ -5510,6 +5613,7 @@ function openConferimento(id,preset){
       const om=ra&&(ra.omologhe||[]).find(o=>o.id===data.omologaId);
       if(ra&&(ra.omologhe||[]).length&&!om){toast('Scegli il cantiere (omologa) del formulario');return false;}
       if(om&&om.validoFino&&data.data>om.validoFino)setTimeout(()=>toast('Attenzione: le analisi del cantiere sono scadute il '+dmy(om.validoFino)),400);
+      if(ra&&raInAttesaFirma(ra)){toast(`Il contratto ${raNum(ra)} non è ancora firmato dal cliente: non si possono registrare formulari`);return false;}
       if(ra&&raIsCond(ra)){const eff=raCondEfficacia(ra);
         if(!eff){toast(`Il contratto ${raNum(ra)} non è ancora efficace: registra prima la comunicazione della modifica AUA (Scheda del contratto)`);return false;}
         if(data.data<eff){toast(`Il formulario è precedente alla data di efficacia del contratto (${dmy(eff)})`);return false;}}

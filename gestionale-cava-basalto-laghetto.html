@@ -3700,16 +3700,17 @@ function raFirmaPill(x){
     :` <span class="pill warn" title="Proposta in attesa della firma del cliente">Da firmare entro il ${dmy(x.termineFirma)}</span>`;
 }
 function raValiditaParagrafi(x,ant){
-  const d=dmy(x.termineFirma),q=ant
-    ?{prop:'del Gestore',G:'il Gestore',Gm:'Il Gestore',aC:'al Conferitore',daC:'dal Conferitore',Cm:'Il Conferitore'}
-    :{prop:'di Cava Basalto Laghetto S.r.l.',G:'Cava Basalto Laghetto S.r.l.',Gm:'Cava Basalto Laghetto S.r.l.',aC:'al cliente',daC:'dal cliente',Cm:'Il cliente'};
+  const d=dmy(x.termineFirma),pec=String(((S.azienda||{}).pec)||'').trim(),q=ant
+    ?{prop:'del Gestore',G:'il Gestore',Gm:'Il Gestore',delG:'del Gestore',alG:'al Gestore',aC:'al Conferitore',daC:'dal Conferitore',Cm:'Il Conferitore'}
+    :{prop:'di Cava Basalto Laghetto S.r.l.',G:'Cava Basalto Laghetto S.r.l.',Gm:'Cava Basalto Laghetto S.r.l.',delG:'di Cava Basalto Laghetto S.r.l.',alG:'a Cava Basalto Laghetto S.r.l.',aC:'al cliente',daC:'dal cliente',Cm:'Il cliente'};
+  const dove=pec?`all'indirizzo PEC ${q.delG} ${pec}`:`all'indirizzo PEC ${q.delG}`;
   return [
-    `Questo contratto vale come proposta ${q.prop} fino al ${d}. ${q.Cm} lo accetta firmandolo, comprese le approvazioni degli artt. 1341 e 1342 c.c., e restituendolo entro quella data, via PEC con firma digitale oppure in originale.`,
+    `Questo contratto vale come proposta ${q.prop} fino al ${d}. ${q.Cm} lo accetta firmandolo, comprese le approvazioni degli artt. 1341 e 1342 c.c., e restituendolo entro quella data ${dove}: con firma digitale, oppure come copia scansionata del contratto firmato a mano, di cui consegna poi l'originale. Vale anche la consegna dell'originale firmato, a mano o per posta. L'e-mail ordinaria non vale come restituzione.`,
     `Dopo il ${d} la proposta decade senza bisogno di comunicazioni. ${q.Gm} può comunque accettare una firma giunta in ritardo, dandone subito avviso ${q.aC} (art. 1326 c.c.). Aggiunte, cancellazioni o modifiche al testo valgono come nuova proposta e non vincolano ${q.G}.`,
-    `Per data della firma si intende il giorno in cui ${q.G} riceve il contratto firmato ${q.daC}: da quel giorno decorrono i termini che il contratto fa partire dalla firma.`
+    `Per data della firma si intende il giorno in cui ${q.G} riceve il contratto firmato ${q.daC}: la data di consegna della PEC o, per l'originale, la data in cui gli è consegnato. Da quel giorno decorrono i termini che il contratto fa partire dalla firma.`
   ];
 }
-function raValiditaHtml(x,ant){return `<div class="ra-h2">Validità della proposta e data della firma</div>`+raValiditaParagrafi(x,ant).map(p=>`<p class="ra-p">${esc(p)}</p>`).join('');}
+function raValiditaHtml(x,ant){return `<div class="ra-h2">${ant?'Art. 15 — ':''}Validità della proposta e data della firma</div>`+raValiditaParagrafi(x,ant).map(p=>`<p class="ra-p">${esc(p)}</p>`).join('');}
 function raValiditaTesta(x){return `<div style="text-align:right;font-size:10px;color:#1d4e89;margin:-2px 0 8px">Proposta valida se firmata e restituita entro il <b>${dmy(x.termineFirma)}</b></div>`;}
 function raFirmaCampiHtml(p,x,cond){
   return `<div class="field"><label>Firma entro il (facoltativo)</label><input id="${p}-termfirma" type="date" value="${x.termineFirma||''}">

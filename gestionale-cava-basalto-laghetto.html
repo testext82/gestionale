@@ -548,7 +548,8 @@ let S = {
   ddt:[], fatture:[], sicurezza:[], sicCategorie:[], aspetti:[], docamm:[], scadenze:[], scadCategorie:[], contrattiRA:[], raDocumenti:[],
   movimentiBanca:[], movBancaCategorie:[], speseCarta:[],
   counters:{ ddt:{}, fattura:{}, contratto:{}, contrattoRA:{} },
-  settings:{ theme:'light' }
+  settings:{ theme:'light' },
+  iva:{}
 };
 
 async function loadState(){
@@ -642,6 +643,9 @@ async function loadState(){
   if(!Array.isArray(S.sicCategorie)||S.sicCategorie.length===0) S.sicCategorie=[...SIC_CATEGORIE_DEF];
   if(S.azienda){ if((S.azienda.stabilimento||'').includes('22.800')) S.azienda.stabilimento=S.azienda.stabilimento.replace('22.800','22,500'); if(!S.azienda.cellulare) S.azienda.cellulare='338/6673147'; }
   if(!S.settings) S.settings={theme:'light'};
+  // Impostazioni IVA in un archivio a parte («iva»): un dispositivo con impostazioni generali vecchie non può più cancellarle
+  if(!S.iva||typeof S.iva!=='object'||Array.isArray(S.iva)) S.iva={};
+  ['ivaPeriodicita','ivaProrata','ivaCreditoIniz','ivaIndetr','ivaVersamenti','ivaLipe'].forEach(k=>{if(S.settings[k]!==undefined){if(S.iva[k]===undefined)S.iva[k]=S.settings[k];delete S.settings[k];}});
   ensureAziendaCliente();
   ensureConferimentoMateriale();
   // mezzi: unifico la proprietà su un cliente (Cava = cliente azienda)
@@ -839,7 +843,7 @@ function openDiagnostica(){
 /* ===================== DIAGNOSTICA (Impostazioni) =====================
    Registro degli eventi salvato su questo dispositivo (ultime 300 righe): avvio, errori, sincronizzazione,
    invio degli allegati. In Impostazioni: stato dell'app, controlli sui dati, test delle funzioni, copia del rapporto. */
-const APP_BUILD='27/11/2026 10:45';
+const APP_BUILD='01/12/2026 16:08';
 const DIAG_KEY='cbl_diag_log';
 let diagSyncUltimo='';let sbUltimoOk=0;
 function diagRighe(){try{return JSON.parse(localStorage.getItem(DIAG_KEY)||'[]');}catch(e){return [];}}
@@ -6038,9 +6042,9 @@ function feNaturaLabel(n){n=String(n||'').toUpperCase();if(!n)return 'Senza IVA'
   const m={N1:'Escluse art.15',N2:'Non soggette',N3:'Non imponibili',N4:'Esenti art.10',N5:'Regime del margine',N6:'Reverse charge',N7:'IVA assolta in altro Stato UE'};
   const base=m[n.slice(0,2)]||'';return 'Natura '+n+(base?' · '+base:'');}
 /* Detraibilità IVA acquisti: pro-rata per anno e % indetraibile per fornitore (impostazioni salvate) */
-function ivaProrata(anno){const p=S.settings&&S.settings.ivaProrata&&S.settings.ivaProrata[String(anno)];return (p===undefined||p===null||p==='')?100:num(p);}
+function ivaProrata(anno){const p=S.iva&&S.iva.ivaProrata&&S.iva.ivaProrata[String(anno)];return (p===undefined||p===null||p==='')?100:num(p);}
 function ivaFornKey(f){const p=String(f.contropartePiva||'').replace(/\D/g,'');return p?('P'+p):('N'+String(f.controparteNome||'').toUpperCase().replace(/\s+/g,' ').trim());}
-function ivaIndetrFornPerc(f){const m=S.settings&&S.settings.ivaIndetr;if(!m)return 0;const v=m[ivaFornKey(f)];return v?Math.min(100,Math.max(0,num(v))):0;}
+function ivaIndetrFornPerc(f){const m=S.iva&&S.iva.ivaIndetr;if(!m)return 0;const v=m[ivaFornKey(f)];return v?Math.min(100,Math.max(0,num(v))):0;}
 function ivaHaOverride(f){return !!f&&f.indetrPerc!==undefined&&f.indetrPerc!==null&&f.indetrPerc!=='';}
 /* % indetraibile: quella impostata sulla singola fattura prevale sulla regola del fornitore */
 function ivaIndetrPerc(f){return ivaHaOverride(f)?Math.min(100,Math.max(0,num(f.indetrPerc))):ivaIndetrFornPerc(f);}
@@ -6428,8 +6432,9 @@ function renderBanca(c){
       if(Math.abs(rrRaw)>0.005){
         if(tipoR==='fuoriArchivio')rr=`<div class="sub" style="color:var(--ok)">€ ${eur(Math.abs(rrRaw))} a copertura di fatture non in archivio (ante 2025)</div>`;
         else if(tipoR==='commissione')rr=`<div class="sub">di cui commissione banca € ${eur(Math.abs(rrRaw))}</div>`;
+        else if(tipoR==='altro')rr=`<div class="sub">€ ${eur(Math.abs(rrRaw))}: ${esc(m.residuoNota||'altra spesa senza fattura')}</div>`;
         else{const ai=movAbbuonoInfo(m);rr=ai?`<div class="sub" style="color:${ai.gain?'var(--ok)':'var(--warn)'}">${ai.src==='own'?((ai.gain?'abbuono attivo':'abbuono passivo')+' € '+eur(ai.amt)):('abbuono € '+eur(ai.amt)+' (fattura N.'+esc((ai.fatt&&ai.fatt.numero)||'?')+')')}</div>`:'';}
-        rr+=`<div class="sub"><select onchange="event.stopPropagation();bancaSetResiduoTipo('${m.id}',this.value)" style="font-size:11px;max-width:100%">${[['abbuono','abbuono'],['fuoriArchivio','fatture non in archivio'],['commissione','commissione banca']].map(o=>`<option value="${o[0]}"${tipoR===o[0]?' selected':''}>differenza € ${eur(Math.abs(rrRaw))}: ${o[1]}</option>`).join('')}</select></div>`;
+        rr+=`<div class="sub"><select onchange="event.stopPropagation();bancaSetResiduoTipo('${m.id}',this.value)" style="font-size:11px;max-width:100%">${[['abbuono','abbuono'],['fuoriArchivio','fatture non in archivio'],['commissione','commissione banca'],['altro','altra spesa senza fattura (es. polizza)']].map(o=>`<option value="${o[0]}"${tipoR===o[0]?' selected':''}>differenza € ${eur(Math.abs(rrRaw))}: ${o[1]}</option>`).join('')}</select></div>`;
       }
       return `<span class="pill ok">Riconciliato</span>${lk?`<div class="sub">${lk}</div>`:''}${rr}`;}
     if(m.categoria)return `<span class="pill ok" style="white-space:normal;display:inline-block;max-width:100%">${esc(m.categoria)}</span>`;
@@ -6780,7 +6785,10 @@ function feParse(xml,fileName){
 async function feImport(input){
   const files=[...input.files];input.value='';
   let added=0,skip=0,err=0;
-  const consuma=(text,fname)=>{const rec=feParse(text,fname);if(!rec){err++;return;}if(S.fattureEl.some(x=>x.chiave===rec.chiave)){skip++;return;}S.fattureEl.push(rec);added++;};
+  const consuma=(text,fname)=>{const rec=feParse(text,fname);if(!rec){err++;return;}if(S.fattureEl.some(x=>x.chiave===rec.chiave)){skip++;return;}
+    // fattura d'acquisto di dicembre che arriva nell'anno dopo: si annota la ricezione (data dell'import, correggibile) → IVA a gennaio
+    if(rec.tipo==='passiva'&&String(rec.data).slice(5,7)==='12'&&today().slice(0,4)>String(rec.data).slice(0,4))rec.ricevuta=today();
+    S.fattureEl.push(rec);added++;};
   for(const f of files){
     const nl=f.name.toLowerCase();
     if(nl.includes('metaen')||nl.includes('_mt_')){skip++;continue;}
@@ -7189,7 +7197,7 @@ function stampaRegistroPrimaNota(){
 /* Impostazioni di detraibilità IVA acquisti: pro-rata dell'anno + % di IVA indetraibile per fornitore */
 function ivaDetrDialog(y){
   y=String(y);
-  const cfg=(S.settings&&S.settings.ivaIndetr)||{};
+  const cfg=(S.iva&&S.iva.ivaIndetr)||{};
   const m={};
   S.fattureEl.filter(f=>f.tipo==='passiva'&&String(f.data||'').slice(0,4)===y).forEach(f=>{const k=ivaFornKey(f);
     (m[k]=m[k]||{k,nome:f.controparteNome||'—',iva:0,n:0});m[k].iva+=feIvaS(f);m[k].n++;});
@@ -7204,7 +7212,7 @@ function ivaDetrDialog(y){
     <div class="form-grid" style="grid-template-columns:repeat(3,1fr)">
       <div class="field"><label>Periodicità liquidazioni</label><select id="iva-per"><option value="trim" ${ivaPeriodicita()==='trim'?'selected':''}>Trimestrale (per opzione)</option><option value="mese" ${ivaPeriodicita()==='mese'?'selected':''}>Mensile</option></select></div>
       <div class="field"><label>Pro-rata di detraibilità ${y} (%)</label><input id="iva-pr" type="number" min="0" max="100" step="1" value="${ivaProrata(y)}"></div>
-      <div class="field"><label>Credito IVA ${+y-1} usato nelle liquidazioni ${y} (€)</label><input id="iva-ci" type="number" step="0.01" min="0" value="${num(((S.settings&&S.settings.ivaCreditoIniz)||{})[y])||''}" placeholder="0"></div>
+      <div class="field"><label>Credito IVA ${+y-1} usato nelle liquidazioni ${y} (€)</label><input id="iva-ci" type="number" step="0.01" min="0" value="${num(((S.iva&&S.iva.ivaCreditoIniz)||{})[y])||''}" placeholder="0"></div>
     </div>
     <div class="sub" style="margin:-4px 0 10px">Credito dell&rsquo;anno precedente: solo la parte portata in detrazione nella prima liquidazione (non quella compensata in F24). Se non lo sai, lascia vuoto.</div>
     <div class="section-label">IVA indetraibile per fornitore</div>
@@ -7212,32 +7220,37 @@ function ivaDetrDialog(y){
     ${arr.length?arr.map(o=>`<tr><td>${esc(o.nome)} <span class="sub">(${o.n} fatt.)</span></td><td class="num">€ ${eur(o.iva)}</td><td class="num"><input class="iva-ind" data-k="${esc(o.k)}" type="number" min="0" max="100" step="1" value="${num(cfg[o.k])>0?num(cfg[o.k]):''}" placeholder="0" style="width:80px;text-align:right"></td></tr>`).join(''):'<tr><td colspan="3" class="sub">Nessuna fattura passiva nell&rsquo;anno.</td></tr>'}
     </tbody></table></div>`;
   openModal('Impostazioni IVA '+y,body,()=>{
-    S.settings=S.settings||{};
+    ivaCfg();
     const prV=document.getElementById('iva-pr').value;
-    const prObj=Object.assign({},S.settings.ivaProrata||{});
+    const prObj=Object.assign({},S.iva.ivaProrata||{});
     if(prV===''||num(prV)>=100)delete prObj[y];else prObj[y]=Math.max(0,num(prV));
-    S.settings.ivaProrata=prObj;
-    S.settings.ivaPeriodicita=document.getElementById('iva-per').value==='mese'?'mese':'trim';
-    const ciV=num(document.getElementById('iva-ci').value),ciObj=Object.assign({},S.settings.ivaCreditoIniz||{});
-    if(ciV>0)ciObj[y]=round2(ciV);else delete ciObj[y];S.settings.ivaCreditoIniz=ciObj;
+    S.iva.ivaProrata=prObj;
+    S.iva.ivaPeriodicita=document.getElementById('iva-per').value==='mese'?'mese':'trim';
+    const ciV=num(document.getElementById('iva-ci').value),ciObj=Object.assign({},S.iva.ivaCreditoIniz||{});
+    if(ciV>0)ciObj[y]=round2(ciV);else delete ciObj[y];S.iva.ivaCreditoIniz=ciObj;
     const ind=Object.assign({},cfg);
     document.querySelectorAll('.iva-ind').forEach(inp=>{const k=inp.getAttribute('data-k');const v=num(inp.value);if(v>0)ind[k]=Math.min(100,v);else delete ind[k];});
-    S.settings.ivaIndetr=ind;
+    S.iva.ivaIndetr=ind;
     logAction('Detraibilità IVA aggiornata','Pro-rata '+y+': '+ivaProrata(y)+'% · fornitori indetraibili: '+Object.keys(ind).length);
     persist();render();toast('Detraibilità IVA aggiornata');return true;
   },{wide:true});
 }
 /* ===================== LIQUIDAZIONE IVA ===================== */
 /* Liquidazione periodica (art. 27 DPR 633/72; trimestrali per opzione art. 7 DPR 542/99: interessi 1%).
-   Competenza: data del documento, salvo "data IVA" impostata sulla singola fattura
-   (es. fattura d'acquisto ricevuta dopo il 15 del mese successivo, art. 1 DPR 100/1998). */
+   Competenza: vedi feDataIva (mese del documento; dicembre ricevute a gennaio → gennaio; eccezioni con «data IVA»). */
 let liqAnno=String(new Date().getFullYear()),liqSel='',liqShowDoc=false;
+function ivaCfg(){if(!S.iva||typeof S.iva!=='object')S.iva={};return S.iva;}
 const IVA_MESI=['Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
-function ivaPeriodicita(){return (S.settings&&S.settings.ivaPeriodicita)==='mese'?'mese':'trim';}
-function feDataIva(f){return f.dataIva||f.data||'';}
-function ivaVers(){return (S.settings&&S.settings.ivaVersamenti)||{};}
+function ivaPeriodicita(){return (S.iva&&S.iva.ivaPeriodicita)==='mese'?'mese':'trim';}
+/* Competenza IVA (criterio deciso col commercialista, dicembre 2026):
+   - di norma il mese del documento, anche se la fattura arriva e si registra nel mese dopo (entro il 15: art. 1 c.1 DPR 100/1998);
+   - eccezione: fattura d'acquisto di dicembre ricevuta a gennaio dell'anno dopo → conta a gennaio (data di ricezione);
+   - casi particolari (es. ricevuta oltre il 15 del mese dopo) → «data IVA» impostata sulla singola fattura. */
+function feDataIvaAuto(f){const d=f.data||'';if(f.tipo==='passiva'&&f.ricevuta&&d.slice(5,7)==='12'&&String(f.ricevuta).slice(0,4)>d.slice(0,4))return String(f.ricevuta);return d;}
+function feDataIva(f){return f.dataIva||feDataIvaAuto(f);}
+function ivaVers(){return (S.iva&&S.iva.ivaVersamenti)||{};}
 /* Dati della comunicazione LIPE inviata all'Agenzia (dal cassetto fiscale): prevalgono per i riporti al periodo successivo */
-function ivaLipe(){return (S.settings&&S.settings.ivaLipe)||{};}
+function ivaLipe(){return (S.iva&&S.iva.ivaLipe)||{};}
 function ivaLipeDiff(P){const l=P.lipe;if(!l)return null;const d=[];
   if(Math.abs(round2(P.deb-num(l.vp4)))>0.009)d.push('IVA esigibile');
   if(Math.abs(round2(P.cre-num(l.vp5)))>0.009)d.push('IVA detratta');
@@ -7262,7 +7275,7 @@ function ivaLiqCalc(anno){
   anno=String(anno);
   const per=ivaPeriodi(anno),pr=ivaProrata(anno),trim=ivaPeriodicita()==='trim';
   const fe=S.fattureEl.filter(f=>String(feDataIva(f)).slice(0,4)===anno);
-  const credIniz=round2(num(((S.settings&&S.settings.ivaCreditoIniz)||{})[anno]||0));
+  const credIniz=round2(num(((S.iva&&S.iva.ivaCreditoIniz)||{})[anno]||0));
   const acc=ivaVers()[anno+'-ACC'],accontoV=acc?round2(num(acc.importo)):0;
   let cred=credIniz,debR=0;
   return per.map(p=>{
@@ -7324,7 +7337,7 @@ function ivaAccontoStima(anno){
   const pas=fe.filter(f=>f.tipo==='passiva');
   const cre=(pas.reduce((s,f)=>s+feIvaS(f),0)-pas.reduce((s,f)=>s+feIvaIndetr(f),0))*ivaProrata(anno)/100;
   const analitico=round2(Math.max(0,deb-cre-lc.credPrec+lc.debPrec));
-  return {storico,analitico,scad:ivaFeriale(+anno,12,27),annoPrec:String(+anno-1),prorataPrecImpostato:!!(S.settings&&S.settings.ivaProrata&&S.settings.ivaProrata[String(+anno-1)])};
+  return {storico,analitico,scad:ivaFeriale(+anno,12,27),annoPrec:String(+anno-1),prorataPrecImpostato:!!(S.iva&&S.iva.ivaProrata&&S.iva.ivaProrata[String(+anno-1)])};
 }
 function ivaNavBadge(){
   try{const t=today();let n=0;[String(+t.slice(0,4)-1),t.slice(0,4)].forEach(a=>ivaLiqCalc(a).forEach(p=>{if(p.daVersare>0&&!p.versato&&!p.annuale&&p.a<t&&p.scad>=t)n++;}));return n;}catch(e){return 0;}
@@ -7391,7 +7404,7 @@ function renderLiqIva(c){
   const docs=[...P.att,...P.pas].sort((a,b)=>(a.tipo===b.tipo?0:(a.tipo==='attiva'?-1:1))||feDataIva(a).localeCompare(feDataIva(b)));
   const tabDoc=`<div style="overflow-x:auto"><table><thead><tr><th>Data IVA</th><th>Numero</th><th>Controparte</th><th class="num">Imponibile</th><th class="num">IVA</th><th class="num">Indetr.</th><th class="num">IVA detraibile / a debito</th><th></th></tr></thead><tbody>
     ${docs.map(f=>{const pi=f.tipo==='passiva'?ivaIndetrPerc(f):0,ii=f.tipo==='passiva'?feIvaIndetr(f):0;
-      return `<tr><td>${dmy(feDataIva(f))}${f.dataIva?`<div class="sub">doc. ${dmy(f.data)}</div>`:''}</td>
+      return `<tr><td>${dmy(feDataIva(f))}${feDataIva(f)!==f.data?`<div class="sub">doc. ${dmy(f.data)}${f.dataIva?'':' · ricevuta a gennaio'}</div>`:''}</td>
         <td>${esc(f.numero||'—')}<div class="sub">${f.tipo==='attiva'?'Vendita':'Acquisto'}${feIsNC(f)?' · nota di credito':''}</div></td>
         <td>${esc(f.controparteNome||'—')}</td><td class="num">€ ${eur(feImpS(f))}</td><td class="num">€ ${eur(feIvaS(f))}</td>
         <td class="num">${pi?pi+'% · € '+eur(ii):'—'}${ivaHaOverride(f)?'<div class="sub">sulla fattura</div>':''}</td><td class="num strong">€ ${eur(round2(feIvaS(f)-ii))}</td>
@@ -7409,9 +7422,9 @@ function renderLiqIva(c){
       <div class="toolbar" style="margin-top:10px;gap:8px">${accV?`<span class="pill ok">Acconto versato ${accV.data?dmy(accV.data):''} · € ${eur(accV.importo)}</span>`:'<span class="pill grey">acconto non registrato</span>'}<div style="flex:1"></div>
         <button class="btn sm" onclick="ivaVersatoDialog('${liqAnno}','${liqAnno}-ACC')">${accV?'Modifica acconto':'Registra acconto versato'}</button></div>
     </div></div>`;
-  const nInd=Object.values((S.settings&&S.settings.ivaIndetr)||{}).filter(v=>num(v)>0).length;
+  const nInd=Object.values((S.iva&&S.iva.ivaIndetr)||{}).filter(v=>num(v)>0).length;
   c.innerHTML=`
-    <div class="note">${svg(IC.calendar)}<div><b>${trim?'Liquidazione trimestrale (per opzione)':'Liquidazione mensile'}</b> · pro-rata ${liqAnno}: <b>${prTxt}%</b> · fornitori con IVA indetraibile: <b>${nInd}</b>${num(((S.settings&&S.settings.ivaCreditoIniz)||{})[liqAnno])?` · credito ${+liqAnno-1} portato in detrazione: <b>€ ${eur(S.settings.ivaCreditoIniz[liqAnno])}</b>`:''} · <span class="golink" onclick="ivaDetrDialog('${liqAnno}')">impostazioni</span></div></div>
+    <div class="note">${svg(IC.calendar)}<div><b>${trim?'Liquidazione trimestrale (per opzione)':'Liquidazione mensile'}</b> · pro-rata ${liqAnno}: <b>${prTxt}%</b> · fornitori con IVA indetraibile: <b>${nInd}</b>${num(((S.iva&&S.iva.ivaCreditoIniz)||{})[liqAnno])?` · credito ${+liqAnno-1} portato in detrazione: <b>€ ${eur(S.iva.ivaCreditoIniz[liqAnno])}</b>`:''} · <span class="golink" onclick="ivaDetrDialog('${liqAnno}')">impostazioni</span></div></div>
     ${tabs}
     <div class="stat-grid" style="grid-template-columns:repeat(4,1fr)">
       <div class="stat"><div class="k">${svg(IC.invoice)} IVA a debito</div><div class="v">€ ${eur(P.deb)}</div><div class="stat-sub">${P.att.length} fatture di vendita</div></div>
@@ -7429,7 +7442,7 @@ function renderLiqIva(c){
       <button class="btn sm" onclick="liqShowDoc=!liqShowDoc;render()">${liqShowDoc?'Nascondi':'Mostra'}</button></div>
       ${liqShowDoc?`<div style="padding:6px 18px 14px">${tabDoc}</div>`:''}</div>
     ${accBox}
-    <p class="sub" style="margin:14px 2px 0">Prospetto di supporto calcolato dalle fatture elettroniche: la liquidazione ufficiale resta quella del commercialista. Competenza per data documento; le fatture d’acquisto ricevute dopo il 15 del mese successivo vanno spostate col pulsante «Data IVA» (art. 1 DPR 100/1998). Indetraibilità art. 19-bis1, pro-rata artt. 19 e 19-bis DPR 633/72.</p>`;
+    <p class="sub" style="margin:14px 2px 0">Prospetto di supporto calcolato dalle fatture elettroniche: la liquidazione ufficiale resta quella del commercialista. Competenza: mese del documento, anche per le fatture arrivate e registrate nel mese dopo (entro il 15, art. 1 DPR 100/1998); le fatture d’acquisto di dicembre ricevute a gennaio entrano in gennaio da sole. Casi diversi: pulsante «Modifica» sul documento. Indetraibilità art. 19-bis1, pro-rata artt. 19 e 19-bis DPR 633/72.</p>`;
 }
 function ivaVersatoDialog(anno,k){
   const isAcc=k.endsWith('-ACC'),P=isAcc?null:ivaLiqCalc(anno).find(p=>p.k===k);
@@ -7448,9 +7461,9 @@ function ivaVersatoDialog(anno,k){
       <table><tbody>${cand.map(m=>{const d=String(m.dataContabile||m.data||'');return `<tr><td>${dmy(d)}</td><td class="num">€ ${eur(Math.abs(num(m.importo)))}</td><td class="sub">${esc(String(m.descrizione||m.categoria||'').slice(0,50))}</td><td class="actions"><span class="golink" onclick="document.getElementById('iv-data').value='${d}'">usa questa data</span></td></tr>`;}).join('')}</tbody></table>`:''}`;
   openModal(isAcc?'Acconto IVA '+anno:'Versamento IVA · '+P.lab+' '+anno,body,()=>{
     const d=document.getElementById('iv-data').value,imp=document.getElementById('iv-imp').value,note=(document.getElementById('iv-note').value||'').trim();
-    S.settings=S.settings||{};const vs=Object.assign({},S.settings.ivaVersamenti||{});
+    ivaCfg();const vs=Object.assign({},S.iva.ivaVersamenti||{});
     if(!d)delete vs[k];else vs[k]={data:d,importo:round2(num(imp)),note};
-    S.settings.ivaVersamenti=vs;
+    S.iva.ivaVersamenti=vs;
     logAction(d?'Versamento IVA registrato':'Versamento IVA rimosso',(isAcc?'Acconto '+anno:P.lab+' '+anno)+(d?' · '+dmy(d)+' · € '+eur(num(imp)):''));
     persist();render();toast(d?'Versamento registrato':'Registrazione rimossa');return true;});
 }
@@ -7464,24 +7477,26 @@ function ivaLipeDialog(anno,k){
       ${fld('lp-dv','VP14 IVA da versare (€)',l.daVersare)}${fld('lp-cr','VP14 IVA a credito (€)',l.credito)}</div>`;
   openModal('Dati LIPE · '+P.lab+' '+anno,body,()=>{
     const g=id=>document.getElementById(id).value;const o={n:g('lp-n').trim(),data:g('lp-data'),vp4:round2(num(g('lp-vp4'))),vp5:round2(num(g('lp-vp5'))),vp8:round2(num(g('lp-vp8'))),vp12:round2(num(g('lp-vp12'))),daVersare:round2(num(g('lp-dv'))),credito:round2(num(g('lp-cr')))};
-    S.settings=S.settings||{};const all=Object.assign({},S.settings.ivaLipe||{});
+    ivaCfg();const all=Object.assign({},S.iva.ivaLipe||{});
     if(!o.n&&!o.data&&!o.vp4&&!o.vp5&&!o.daVersare&&!o.credito)delete all[k];else all[k]=o;
-    S.settings.ivaLipe=all;logAction('Dati LIPE '+(all[k]?'registrati':'rimossi'),P.lab+' '+anno);
+    S.iva.ivaLipe=all;logAction('Dati LIPE '+(all[k]?'registrati':'rimossi'),P.lab+' '+anno);
     persist();render();toast('Dati LIPE salvati');return true;},{wide:true});
 }
 function ivaDataDialog(id){
   const f=S.fattureEl.find(x=>x.id===id);if(!f)return;
-  const body=`<div class="note">${svg(IC.calendar)}<div>La <b>data IVA</b> decide in quale liquidazione entra la fattura. Di norma è la data del documento.
-      Una fattura d’acquisto ricevuta <b>dopo il 15 del mese successivo</b> si detrae nel periodo di ricezione (art. 1 DPR 100/1998): imposta qui la data di ricezione.</div></div>
+  const body=`<div class="note">${svg(IC.calendar)}<div>La <b>data IVA</b> decide in quale liquidazione entra la fattura. Di norma è il <b>mese del documento</b>, anche se la fattura arriva e si registra nel mese dopo (entro il 15, art. 1 DPR 100/1998).
+      Eccezione automatica: fattura d’acquisto di <b>dicembre ricevuta a gennaio</b> → entra a gennaio. Per altri casi (es. ricevuta oltre il 15 del mese dopo) imposta qui la data IVA.</div></div>
     <div class="sub" style="margin-bottom:8px">${f.tipo==='attiva'?'Vendita':'Acquisto'} n. <b>${esc(f.numero||'')}</b> · ${esc(f.controparteNome||'')} · data documento <b>${dmy(f.data)}</b></div>
     <div class="form-grid" style="grid-template-columns:1fr 1fr">
       <div class="field"><label>Data IVA (competenza)</label><input id="fi-data" type="date" value="${esc(feDataIva(f))}"></div>
+      ${f.tipo==='passiva'?`<div class="field"><label>Ricevuta il (SDI)</label><input id="fi-ric" type="date" value="${esc(f.ricevuta||'')}"></div>`:''}
       ${f.tipo==='passiva'?`<div class="field"><label>IVA indetraibile di questa fattura (%)</label><input id="fi-ind" type="number" min="0" max="100" step="1" value="${ivaHaOverride(f)?num(f.indetrPerc):''}" placeholder="regola fornitore: ${ivaIndetrFornPerc(f)}%"></div>`:''}
     </div>
     ${f.tipo==='passiva'?'<div class="sub">Lascia vuota la percentuale per usare la regola del fornitore. Impostala solo per eccezioni (es. una fattura trattata diversamente dal commercialista).</div>':''}`;
   openModal('IVA della fattura',body,()=>{
+    const re=document.getElementById('fi-ric');if(re){if(re.value)f.ricevuta=re.value;else delete f.ricevuta;}
     const v=document.getElementById('fi-data').value;
-    if(!v||v===f.data)delete f.dataIva;else f.dataIva=v;
+    if(!v||v===feDataIvaAuto(f))delete f.dataIva;else f.dataIva=v;
     const ie=document.getElementById('fi-ind');if(ie){if(ie.value==='')delete f.indetrPerc;else f.indetrPerc=Math.min(100,Math.max(0,num(ie.value)));}
     logAction('IVA fattura modificata',(f.numero||'')+' · '+(f.controparteNome||'')+' → data IVA '+dmy(feDataIva(f))+(ivaHaOverride(f)?' · indetraibile '+num(f.indetrPerc)+'%':''));
     persist();render();toast('Data IVA aggiornata');return true;});
@@ -8813,6 +8828,22 @@ async function backupCloud(){
     toast('Copia salvata sul cloud');if(current==='impostazioni')render();
   }catch(e){console.error(e);toast('Backup sul cloud non riuscito');}
 }
+/* Copia automatica sul cloud: una al giorno, al primo avvio sincronizzato; si tengono le ultime 30 */
+async function backupCloudAuto(){
+  try{
+    if(!SB_ON()||!sbClient||sbOffline||!navigator.onLine)return;
+    const oggi=today();
+    if(localStorage.getItem('cbl_cloud_auto')===oggi)return;
+    if(!((S.fattureEl&&S.fattureEl.length)||(S.clienti&&S.clienti.length)))return; // mai copiare uno stato vuoto
+    await sbUploadFile('backups/auto-'+oggi+'.json',new Blob([JSON.stringify(S)],{type:'application/json'}));
+    localStorage.setItem('cbl_cloud_auto',oggi);try{localStorage.setItem('cbl_last_backup',oggi);}catch(e){}
+    diagLog('Backup automatico sul cloud salvato');
+    const {data}=await sbClient.storage.from('allegati').list('backups',{limit:1000});
+    const auto=(data||[]).map(o=>o.name).filter(n=>/^auto-\d{4}-\d{2}-\d{2}\.json$/.test(n)).sort();
+    const old=auto.slice(0,Math.max(0,auto.length-30));
+    if(old.length)await sbClient.storage.from('allegati').remove(old.map(n=>'backups/'+n));
+  }catch(e){console.warn('Backup automatico non riuscito',e);diagLog('Backup automatico sul cloud non riuscito');}
+}
 function promemoriaBackup(){
   try{
     const oggi=today();
@@ -9124,8 +9155,8 @@ const SB_URL='https://vmmkjmljsliuczskrlfi.supabase.co';
 const SB_ANON='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZtbWtqbWxqc2xpdWN6c2tybGZpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU0OTY1NzYsImV4cCI6MjEwMTA3MjU3Nn0.eD96Hcd4cInU3jwnuoGASGUC4-It2ZhT4fDJ9aP5708';
 const SB_ARRAYS=['clienti','destinazioni','materiali','unitaMisura','mezzi','causali','aspetti','listini','contratti','contrattoTipi','compilatori','modalitaPagamento','ddt','fatture','sicurezza','sicCategorie','docamm','scadenze','scadCategorie','contrattiRA','raDocumenti','primaNota','pnCategorie','fattureEl','conferimenti','appLog','rifornimenti','movimentiBanca','movBancaCategorie','speseCarta'];
 /* Gli elenchi di categorie sono elenchi di testi (senza id): si salvano come righe «meta», altrimenti non arriverebbero mai su Supabase */
-const SB_META=['azienda','settings','counters','movBancaCategorie','sicCategorie','scadCategorie','pnCategorie'];
-const SB_META_LABEL={azienda:'Dati azienda',settings:'Impostazioni',counters:'Numerazione',movBancaCategorie:'Categorie della banca',sicCategorie:'Categorie della sicurezza',scadCategorie:'Categorie delle scadenze',pnCategorie:'Categorie della prima nota'};
+const SB_META=['azienda','settings','iva','counters','movBancaCategorie','sicCategorie','scadCategorie','pnCategorie'];
+const SB_META_LABEL={azienda:'Dati azienda',settings:'Impostazioni',iva:'Impostazioni IVA',counters:'Numerazione',movBancaCategorie:'Categorie della banca',sicCategorie:'Categorie della sicurezza',scadCategorie:'Categorie delle scadenze',pnCategorie:'Categorie della prima nota'};
 let sbClient=null, sbUser=null, sbChannel=null, sbSnap={}, sbPushTimer=null, sbRenderTimer=null, sbState='idle', sbOffline=false;
 let sbBooting=false;
 function SB_ON(){try{return localStorage.getItem('cbl_backend')!=='local';}catch(e){return true;}}
@@ -9282,8 +9313,13 @@ async function sbReconcile(){
     if(baseJson===undefined){ if(sr&&!sr.deleted)sbApplyRow(sr); return; }
     const serverJson=sr?JSON.stringify(sr.deleted?{}:sr.data):JSON.stringify({});
     const localJson=JSON.stringify(S[k]||{});
-    if(serverJson!==baseJson && serverJson!==localJson)
+    if(serverJson!==baseJson && serverJson!==localJson){
+      // oggetti (impostazioni, IVA, dati azienda…): unione voce per voce, senza chiedere e senza perdere le voci salvate da altri
+      let base=null;try{base=JSON.parse(baseJson);}catch(e){}
+      const merged=sbMergeMeta(base,S[k]||{},sr&&!sr.deleted?sr.data:{});
+      if(merged){S[k]=merged;sbSnap['meta:'+k]=serverJson;diagLog('Sincronizzazione: '+(SB_META_LABEL[k]||k)+' unite voce per voce');return;}
       conflicts.push({coll:'meta',id:k,mine:S[k]||{},theirs:sr&&!sr.deleted?sr.data:{},label:SB_META_LABEL[k]||('Impostazioni: '+k)});
+    }
   });
   // rilevo conflitti sui record (array) cambiati
   SB_ARRAYS.forEach(c=>{ const ourSet=changed.arr[c]; if(!ourSet)return;
@@ -9303,6 +9339,21 @@ async function sbReconcile(){
   if(conflicts.length){ diagLog('Sincronizzazione: '+conflicts.length+' conflitti da risolvere dopo il lavoro offline'); sbResolveConflicts(conflicts); return; }
   await Store.set(KEY,S); render();
   await sbPush(); attFlushPending(); sbSubscribe();
+}
+/* Unione a 3 vie di un oggetto «meta»: valgono le voci cambiate su questo dispositivo, tutte le altre restano come online.
+   Così un dispositivo rimasto indietro non può cancellare impostazioni salvate da altri (perdita del 2026: impostazioni IVA). */
+function sbMergeMeta(base,mine,theirs){
+  const isObj=o=>!!o&&typeof o==='object'&&!Array.isArray(o);
+  if(!isObj(base)||!isObj(mine)||!isObj(theirs))return null;
+  const out=Object.assign({},theirs);
+  new Set([...Object.keys(base),...Object.keys(mine)]).forEach(key=>{
+    const bj=JSON.stringify(base[key]),mj=JSON.stringify(mine[key]);
+    if(bj===mj)return;                                  // non toccata qui: resta quella online
+    if(!(key in mine)){delete out[key];return;}         // tolta qui
+    if(JSON.stringify(theirs[key])!==bj&&isObj(base[key])&&isObj(mine[key])&&isObj(theirs[key])){out[key]=sbMergeMeta(base[key],mine[key],theirs[key]);return;}
+    out[key]=mine[key];
+  });
+  return out;
 }
 function sbRecordLabel(c,rec){ rec=rec||{};
   switch(c){
@@ -9360,7 +9411,11 @@ async function sbApplyConflictChoices(){
 /* Tempo reale: applica i cambiamenti degli altri operatori */
 function sbApplyRow(row){
   if(!row||!row.collection)return; const c=row.collection;
-  if(c==='meta'){ if(SB_META.includes(row.id)){S[row.id]=row.deleted?{}:row.data;sbSnap['meta:'+row.id]=JSON.stringify(S[row.id]||{});} return; }
+  if(c==='meta'){ if(SB_META.includes(row.id)){const k=row.id,theirs=row.deleted?{}:row.data,baseJson=sbSnap['meta:'+k];
+      // modifiche locali non ancora inviate: si uniscono voce per voce invece di essere sovrascritte
+      if(baseJson!==undefined&&JSON.stringify(S[k]||{})!==baseJson){let base=null;try{base=JSON.parse(baseJson);}catch(e){}
+        const m=sbMergeMeta(base,S[k]||{},theirs);if(m){S[k]=m;sbSnap['meta:'+k]=JSON.stringify(theirs);sbPushSoon();return;}}
+      S[k]=theirs;sbSnap['meta:'+k]=JSON.stringify(S[k]||{});} return; }
   if(!SB_ARRAYS.includes(c))return;
   const arr=S[c]||(S[c]=[]); const idx=arr.findIndex(x=>String(x.id)===String(row.id));
   if(row.deleted){ if(idx>-1)arr.splice(idx,1); }
@@ -9421,6 +9476,7 @@ async function sbBackgroundSync(){
     // Doppioni di unità di misura (nome identico): si tolgono e la rimozione va anche sul server
     try{ if(umDedup()){ await Store.set(KEY,S); render(); await sbPush(); } }catch(e){ console.warn('Pulizia unità di misura non riuscita',e); }
     sbOffline=false; syncStatusSB('ok');
+    setTimeout(backupCloudAuto,8000);
   }catch(e){
     console.warn('Sincronizzazione in sottofondo non riuscita, uso la copia locale',e);
     sbBooting=false; sbOffline=true; syncStatusSB('offline');

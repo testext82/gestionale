@@ -5865,6 +5865,13 @@ function stampaRegistroRif(){
 
 /* ===================== SCADENZARIO INCASSI/PAGAMENTI ===================== */
 const filtriSC={dir:'',stato:''};
+let scSel=new Set(); // righe dello scadenzario selezionate per stampa/PDF (chiave tipo~id)
+function scKey(r){return r.kind+'~'+r.id;}
+function scToggleSel(k,ck){if(ck)scSel.add(k);else scSel.delete(k);render();}
+function scSelAll(ck){scadFiltra().forEach(r=>{const k=scKey(r);if(ck)scSel.add(k);else scSel.delete(k);});render();}
+function scClearSel(){scSel.clear();render();}
+function scSelezionate(){return scadItems().filter(r=>scSel.has(scKey(r)));}
+function scStampaSelezionate(){const rows=scSelezionate();if(!rows.length){toast('Nessuna scadenza selezionata');return;}stampaScadenzario(rows,true);}
 function scadItems(){
   const out=[];const raEx=raAntFattureEscluse();
   S.fatture.filter(f=>!f.incassata&&!raEx.fi.has(f.id)).forEach(f=>out.push({dir:'incasso',data:f.scadenza||'',dataDoc:f.data||'',importo:num(f.totale),desc:`Fattura ${f.numero}/${f.anno}`,contro:clienteName(f.clienteId)||'',origine:'Fattura interna',kind:'fint',id:f.id,feId:(fatturaFE(f)||{}).id||''}));
@@ -5889,8 +5896,14 @@ function scadFiltra(){
 function scadSaldaItem(kind,id){ if(kind==='iva'){ivaVersatoDialog(id.slice(0,4),id);return;}
   if(kind==='raAnt'){raAntToggleAnticipo(id);return;} if(kind==='raRata'){raAntToggleRata(id);return;} if(kind==='raRest'){raAntToggleRest(id);return;} if(kind==='fint')fatturaToggleIncasso(id); else feToggleStato(id); }
 function renderScadenzario(c){
-  const rows=scadFiltra(),t=today();
-  const inc=scadItems().filter(r=>r.dir==='incasso'),pag=scadItems().filter(r=>r.dir==='pagamento');
+  const rows=scadFiltra(),t=today(),all=scadItems();
+  const inc=all.filter(r=>r.dir==='incasso'),pag=all.filter(r=>r.dir==='pagamento');
+  // la selezione tiene solo le voci ancora aperte (una voce saldata esce dallo scadenzario)
+  const allKeys=new Set(all.map(scKey));[...scSel].forEach(k=>{if(!allKeys.has(k))scSel.delete(k);});
+  const sel=all.filter(r=>scSel.has(scKey(r)));
+  const selInc=sel.filter(r=>r.dir==='incasso').reduce((s,r)=>s+num(r.importo),0),selPag=sel.filter(r=>r.dir==='pagamento').reduce((s,r)=>s+num(r.importo),0);
+  const selHidden=sel.filter(r=>!rows.some(x=>scKey(x)===scKey(r))).length;
+  if(rows.length)setActions(`<button class="btn" onclick="stampaScadenzario()" title="Stampa o salva in PDF tutte le voci visibili con i filtri attuali">${svg(IC.print)} Stampa / PDF ${rows.length===all.length?'tutte':'elenco filtrato'} (${rows.length})</button>`);
   const daInc=inc.reduce((s,r)=>s+r.importo,0),daPag=pag.reduce((s,r)=>s+r.importo,0);
   const scadInc=inc.filter(r=>r.data&&r.data<t).reduce((s,r)=>s+r.importo,0);
   const scadPag=pag.filter(r=>r.data&&r.data<t).reduce((s,r)=>s+r.importo,0);
@@ -5912,12 +5925,20 @@ function renderScadenzario(c){
       <select onchange="filtriSC.dir=this.value;render()"><option value="">Incassi e pagamenti</option><option value="incasso" ${filtriSC.dir==='incasso'?'selected':''}>Solo incassi</option><option value="pagamento" ${filtriSC.dir==='pagamento'?'selected':''}>Solo pagamenti</option></select>
       <select onchange="filtriSC.stato=this.value;render()"><option value="">Tutte le scadenze</option><option value="scadute" ${filtriSC.stato==='scadute'?'selected':''}>Solo scadute</option><option value="entro30" ${filtriSC.stato==='entro30'?'selected':''}>Entro 30 giorni</option></select>
     </div>
+    ${sel.length?`<div class="toolbar" style="background:var(--accent-soft);border-radius:10px;padding:8px 12px;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+      <span class="strong">${sel.length} ${sel.length===1?'selezionata':'selezionate'}</span>
+      <span class="sub">${selInc?'incassi € '+eur(selInc):''}${selInc&&selPag?' · ':''}${selPag?'pagamenti € '+eur(selPag):''}${selHidden?` · ${selHidden} non visibili con i filtri attuali`:''}</span>
+      <div style="flex:1"></div>
+      <button class="btn sm" onclick="scStampaSelezionate()">${svg(IC.print,1.9)} Stampa / PDF selezionate</button>
+      <button class="btn sm ghost" onclick="scClearSel()">Deseleziona</button>
+    </div>`:''}
     <div class="card">
-      ${scadItems().length===0
+      ${all.length===0
         ? emptyState('card','Nessuna scadenza aperta','Le fatture interne non incassate e le fatture elettroniche non saldate compaiono qui come incassi e pagamenti attesi.')
         : rows.length===0 ? emptyState('search','Nessun risultato','Cambia i filtri.')
-        : `<table><thead><tr><th>Scadenza</th><th>Tipo</th><th>Documento</th><th>Data documento</th><th>Controparte</th><th>Origine</th><th class="num">Importo</th><th></th></tr></thead>
+        : `<table><thead><tr><th style="width:34px"><input type="checkbox" title="Seleziona tutte le voci visibili" onclick="scSelAll(this.checked)" ${rows.every(r=>scSel.has(scKey(r)))?'checked':''}></th><th>Scadenza</th><th>Tipo</th><th>Documento</th><th>Data documento</th><th>Controparte</th><th>Origine</th><th class="num">Importo</th><th></th></tr></thead>
           <tbody>${rows.map(r=>`<tr>
+            <td><input type="checkbox" data-k="${esc(scKey(r))}" ${scSel.has(scKey(r))?'checked':''} onchange="scToggleSel(this.dataset.k,this.checked)"></td>
             <td>${cell(r)}</td>
             <td><span class="pill ${r.dir==='incasso'?'ok':'danger'}">${r.dir==='incasso'?'Incasso':'Pagamento'}</span></td>
             <td>${esc(r.desc)}${r.feId?`<div class="sub"><span class="golink" onclick="goHighlight('fattureEl','fe-${r.feId}')">vedi fattura elettronica ↗</span></div>`:''}${r.kind==='iva'?`<div class="sub"><span class="golink" onclick="liqAnno='${r.id.slice(0,4)}';liqSel='${r.id}';go('liqIva')">apri liquidazione ↗</span></div>`:''}${/^ra/.test(r.kind||'')?`<div class="sub"><span class="golink" onclick="go('contrattiRA');setTimeout(()=>raAntScheda('${String(r.id).split('|')[0]}'),30)">apri contratto ↗</span></div>`:''}</td><td>${r.dataDoc?dmy(r.dataDoc):'<span class="sub">—</span>'}${r.dataDoc&&r.dataDocLab?`<div class="sub">${esc(r.dataDocLab)}</div>`:''}</td><td>${esc(r.contro||'—')}</td><td class="sub">${esc(r.origine)}</td>
@@ -5925,6 +5946,39 @@ function renderScadenzario(c){
             <td class="actions"><button class="btn sm" onclick="scadSaldaItem('${r.kind}','${r.id}')">${r.kind==='iva'?'Segna versata':'Segna '+(r.dir==='incasso'?'incassata':'pagata')}</button></td>
           </tr>`).join('')}</tbody></table>`}
     </div>`;
+}
+/* Prospetto stampabile dello scadenzario: tutte le voci filtrate oppure solo quelle selezionate.
+   Dall'anteprima: Stampa (carta) o Scarica PDF (salvataggio). */
+function stampaScadenzario(rowsArg,isSel){
+  const t=today();
+  const rows=(rowsArg||scadFiltra()).slice().sort((a,b)=>(a.data||'9999').localeCompare(b.data||'9999'));
+  if(!rows.length){toast('Nessuna scadenza da stampare');return;}
+  const term=(searchTerm.scadenzario||'').trim();
+  const sotto=isSel
+    ? `Voci selezionate: ${rows.length}`
+    : [filtriSC.dir==='incasso'?'Solo incassi':(filtriSC.dir==='pagamento'?'Solo pagamenti':'Incassi e pagamenti'),
+       filtriSC.stato==='scadute'?'solo scadute':(filtriSC.stato==='entro30'?'entro 30 giorni':''),
+       term?'ricerca "'+term+'"':''].filter(Boolean).join(' · ');
+  const gg=r=>{if(!r.data)return 'senza data';const g=Math.round((new Date(r.data)-new Date(t))/86400000);return g<0?`scaduta da ${-g} gg`:(g===0?'oggi':`tra ${g} gg`);};
+  const sum=a=>a.reduce((s,r)=>s+num(r.importo),0),scad=a=>sum(a.filter(r=>r.data&&r.data<t));
+  const inc=rows.filter(r=>r.dir==='incasso'),pag=rows.filter(r=>r.dir==='pagamento');
+  const tab=(lab,a)=>!a.length?'':`<div style="font-weight:800;font-size:11.5px;margin:12px 0 4px;text-transform:uppercase;letter-spacing:.02em">${lab} (${a.length})</div>
+    <table class="goods"><thead><tr><th>Scadenza</th><th>Situazione</th><th style="text-align:left">Documento</th><th>Data doc.</th><th style="text-align:left">Controparte</th><th style="text-align:left">Origine</th><th>Importo</th></tr></thead>
+    <tbody>${a.map(r=>`<tr><td>${r.data?dmy(r.data):'—'}</td><td${r.data&&r.data<t?' style="color:#a01818;font-weight:700"':''}>${gg(r)}</td><td style="text-align:left">${esc(r.desc)}</td><td>${r.dataDoc?dmy(r.dataDoc):''}</td><td style="text-align:left">${esc(r.contro||'')}</td><td style="text-align:left">${esc(r.origine||'')}</td><td class="n">€ ${eur(r.importo)}</td></tr>`).join('')}
+    <tr><td colspan="6" style="text-align:right"><b>Totale ${lab.toLowerCase()}</b>${scad(a)?` (di cui scaduti € ${eur(scad(a))})`:''}</td><td class="n"><b>€ ${eur(sum(a))}</b></td></tr></tbody></table>`;
+  const riep=(inc.length&&pag.length)?`<table class="goods" style="width:auto;margin:14px 0 0 auto"><tbody>
+      <tr><td style="text-align:left">Totale da incassare</td><td class="n">€ ${eur(sum(inc))}</td></tr>
+      <tr><td style="text-align:left">Totale da pagare</td><td class="n">€ ${eur(sum(pag))}</td></tr>
+      <tr><td style="text-align:left"><b>Saldo previsto</b></td><td class="n"><b>€ ${eur(sum(inc)-sum(pag))}</b></td></tr></tbody></table>`:'';
+  const html=`<div class="doc">${registroHead('SCADENZARIO INCASSI E PAGAMENTI',sotto)}
+    ${tab('Incassi',inc)}${tab('Pagamenti',pag)}${riep}
+    <div class="fattura-legal">Prospetto a uso interno: situazione delle scadenze aperte al ${dmy(t)}.</div></div>`;
+  const reg={titolo:'SCADENZARIO INCASSI E PAGAMENTI',sotto,
+    cols:[{title:'Scadenza',w:20},{title:'Tipo',w:18},{title:'Documento',w:42},{title:'Data doc.',w:20},{title:'Controparte',w:50},{title:'Importo',w:26,align:'right'}],
+    rows:rows.map(r=>[r.data?dmy(r.data):'—',r.dir==='incasso'?'Incasso':'Pagamento',r.desc||'',r.dataDoc?dmy(r.dataDoc):'',r.contro||'','€ '+eur(r.importo)]),
+    tot:`Da incassare € ${eur(sum(inc))} · Da pagare € ${eur(sum(pag))} · Saldo € ${eur(sum(inc)-sum(pag))}`};
+  const nomeF='Scadenzario_'+t.split('-').reverse().join('-')+(isSel?'_selezione':'');
+  openPreview({type:'registro',reg,title:'Scadenzario incassi e pagamenti',filename:nomeF,email:{to:'',subject:'Scadenzario incassi e pagamenti al '+dmy(t),body:'Buongiorno,\nin allegato lo scadenzario incassi e pagamenti al '+dmy(t)+'.\n\nCava Basalto Laghetto srl'}},html);
 }
 
 /* ===================== FATTURE ELETTRONICHE (import XML/ZIP, sola lettura) ===================== */

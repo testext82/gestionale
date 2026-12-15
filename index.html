@@ -834,6 +834,10 @@ function runSelfTests(){
     ok('Nota di credito sottrae dal fatturato', fattTotS(S.fatture.find(f=>f.id==='nx'))===-200);
     S.fattureEl.push({id:'e1',tipo:'attiva',tipoDoc:'TD04',numero:'FPR 9/26',totale:50,pagamenti:[]});
     ok('NC elettronica attiva = pagamento nello scadenzario', scadItems().some(r=>r.id==='e1'&&r.dir==='pagamento'));
+    S.fatture.push({id:'fy',numero:4,anno:2026,clienteId:'x',data:'2026-04-01',scadenza:'2026-04-30',totale:80,righe:[]});
+    ok('Fattura interna senza elettronica nello scadenzario', scadItems().some(r=>r.id==='fy'));
+    S.fattureEl.push({id:'e2',tipo:'attiva',tipoDoc:'TD01',numero:'FPR 4/26',data:'2026-04-01',totale:80,pagamenti:[{scadenza:'2026-04-30',importo:80}]});
+    ok('Con la fattura elettronica conta solo quella (niente doppio)', scadItems().filter(r=>r.id==='fy'||r.id==='e2').map(r=>r.id).join()==='e2');
     // validazioni
     ok('P.IVA valida', validaPivaIt('01983311000')===true);
     ok('P.IVA errata', validaPivaIt('12345678900')===false);
@@ -1363,7 +1367,7 @@ const TITLES={
   docamm:['Documenti amministrativi','Archivio documenti con allegato originale, protocollo e data'],
   primaNota:['Prima Nota','Registro entrate e uscite di cassa, banca e altro'],
   fattureEl:['Fatture elettroniche','Importa e analizza le fatture XML (attive e passive) esportate da Aruba'],
-  scadenzario:['Scadenzario incassi/pagamenti','Cosa devi incassare e cosa devi pagare, da fatture interne ed elettroniche'],
+  scadenzario:['Scadenzario incassi/pagamenti','Cosa devi incassare e pagare: fatture elettroniche, più quelle del gestionale non ancora emesse su Aruba'],
   analisiCosti:['Analisi costi','Analisi dei costi dalle fatture elettroniche passive, per fornitore e periodo'],
   conferimenti:['Registro conferimenti R10','Registro dei conferimenti di terre e rocce da scavo per E.E.R., produttore e periodo'],
   liqIva:['Liquidazione IVA','Liquidazione periodica: IVA a debito e detraibile (pro-rata e indetraibilità), riporti, interessi, scadenze F24 e registri'],
@@ -5888,13 +5892,18 @@ function scSelezionate(){return scadItems().filter(r=>scSel.has(scKey(r)));}
 function scStampaSelezionate(){const rows=scSelezionate();if(!rows.length){toast('Nessuna scadenza selezionata');return;}stampaScadenzario(rows,true);}
 function scadItems(){
   const out=[];const raEx=raAntFattureEscluse();
+  // Fatture e note di credito del gestionale: contano SOLO finché non esiste la fattura elettronica corrispondente
+  // (FPR n/aa importata da Aruba). Quando c'è, vale solo quella elettronica, così lo stesso documento non è contato due volte.
   S.fatture.filter(f=>!raEx.fi.has(f.id)).forEach(f=>{
-    if(fattIsNC(f)){ // nota di credito: conta solo se va rimborsata al cliente (se riduce una fattura aperta, è già nel residuo di quella)
-      if(ncDaRimborsare(f))out.push({dir:'pagamento',data:f.scadenza||f.data||'',dataDoc:f.data||'',importo:num(f.totale),desc:`Nota di credito ${f.numero}/${f.anno} · rimborso al cliente`,contro:clienteName(f.clienteId)||'',origine:'Nota di credito interna',kind:'fint',id:f.id,feId:(fatturaFE(f)||{}).id||'',azioneLab:'Segna rimborsata'});
+    if(fatturaFE(f))return;
+    if(fattIsNC(f)){ // nota di credito: conta se va rimborsata al cliente, oppure se storna una fattura che è già elettronica
+      const rif=fattNCRif(f),rifFE=rif?fatturaFE(rif):null;
+      if(ncDaRimborsare(f))out.push({dir:'pagamento',data:f.scadenza||f.data||'',dataDoc:f.data||'',importo:num(f.totale),desc:`Nota di credito ${f.numero}/${f.anno} · rimborso al cliente`,contro:clienteName(f.clienteId)||'',origine:'Nota di credito interna (elettronica non ancora emessa)',kind:'fint',id:f.id,feId:'',azioneLab:'Segna rimborsata'});
+      else if(rifFE&&!f.incassata&&ncAssorbita(f))out.push({dir:'pagamento',data:f.data||'',dataDoc:f.data||'',importo:num(f.totale),desc:`Nota di credito ${f.numero}/${f.anno} · storno della ${rifFE.numero}`,contro:clienteName(f.clienteId)||'',origine:'Nota di credito interna (elettronica non ancora emessa)',kind:'fint',id:f.id,feId:'',azioneLab:'Segna regolata'});
       return;}
     const res=fattResiduo(f);if(res<=0.005)return;
     const nc=fattNCdi(f).filter(ncAssorbita);
-    out.push({dir:'incasso',data:f.scadenza||'',dataDoc:f.data||'',importo:res,desc:`Fattura ${f.numero}/${f.anno}`+(nc.length?` (al netto di NC ${nc.map(n=>n.numero+'/'+n.anno).join(', ')})`:''),contro:clienteName(f.clienteId)||'',origine:'Fattura interna',kind:'fint',id:f.id,feId:(fatturaFE(f)||{}).id||''});});
+    out.push({dir:'incasso',data:f.scadenza||'',dataDoc:f.data||'',importo:res,desc:`Fattura ${f.numero}/${f.anno}`+(nc.length?` (al netto di NC ${nc.map(n=>n.numero+'/'+n.anno).join(', ')})`:''),contro:clienteName(f.clienteId)||'',origine:'Fattura interna (elettronica non ancora emessa)',kind:'fint',id:f.id,feId:''});});
   S.fattureEl.filter(f=>!f.pagata&&!raEx.fe.has(f.id)).forEach(f=>{const nc=feIsNC(f);const dir=(f.tipo==='attiva')!==nc?'incasso':'pagamento';const scad=(f.pagamenti&&f.pagamenti[0]&&f.pagamenti[0].scadenza)?f.pagamenti[0].scadenza:(f.data||'');
     out.push({dir,data:scad,dataDoc:f.data||'',importo:feResiduo(f),desc:`${nc?'Nota di credito':'Fattura'} ${f.numero||''}`+(nc?(f.tipo==='attiva'?' · rimborso al cliente':' · rimborso dal fornitore'):''),contro:f.controparteNome||'',origine:'Fattura elettronica',kind:'fel',id:f.id,feId:f.id,azioneLab:nc?'Segna rimborsata':''});});
   // IVA da versare (liquidazione periodica chiusa, non ancora registrata come versata, scadenza da oggi in poi)

@@ -838,6 +838,10 @@ function runSelfTests(){
     ok('Fattura interna senza elettronica nello scadenzario', scadItems().some(r=>r.id==='fy'));
     S.fattureEl.push({id:'e2',tipo:'attiva',tipoDoc:'TD01',numero:'FPR 4/26',data:'2026-04-01',totale:80,pagamenti:[{scadenza:'2026-04-30',importo:80}]});
     ok('Con la fattura elettronica conta solo quella (niente doppio)', scadItems().filter(r=>r.id==='fy'||r.id==='e2').map(r=>r.id).join()==='e2');
+    S.fattureEl.push({id:'e3',tipo:'attiva',tipoDoc:'TD04',numero:'FPR 5/26',data:'2026-04-10',controparteNome:'Cliente',totale:80,pagamenti:[],righe:[{descrizione:'Storno totale della fattura n° FPR 4/26 del 01/04/2026'}]});
+    S.fattureEl.find(x=>x.id==='e2').controparteNome='Cliente';
+    feAutoCompensa(true);
+    ok('Compensazione automatica NC/fattura stornata', feStato(S.fattureEl.find(x=>x.id==='e2'))==='saldata'&&feStato(S.fattureEl.find(x=>x.id==='e3'))==='saldata'&&!scadItems().some(r=>r.id==='e2'||r.id==='e3'));
     // validazioni
     ok('P.IVA valida', validaPivaIt('01983311000')===true);
     ok('P.IVA errata', validaPivaIt('12345678900')===false);
@@ -5925,6 +5929,7 @@ function scadFiltra(){
 function scadSaldaItem(kind,id){ if(kind==='iva'){ivaVersatoDialog(id.slice(0,4),id);return;}
   if(kind==='raAnt'){raAntToggleAnticipo(id);return;} if(kind==='raRata'){raAntToggleRata(id);return;} if(kind==='raRest'){raAntToggleRest(id);return;} if(kind==='fint')fatturaToggleIncasso(id); else feToggleStato(id); }
 function renderScadenzario(c){
+  feAutoCompensa();
   const rows=scadFiltra(),t=today(),all=scadItems();
   const inc=all.filter(r=>r.dir==='incasso'),pag=all.filter(r=>r.dir==='pagamento');
   // la selezione tiene solo le voci ancora aperte (una voce saldata esce dallo scadenzario)
@@ -6136,7 +6141,7 @@ function feIvaIndetr(f){const p=ivaIndetrPerc(f);if(!p)return 0;const sg=feSgn(f
   const rows=(f.aliquote||[]).filter(r=>Math.abs(num(r.imposta))>0.004);
   if(!rows.length)return round2(sg*num(f.imposta)*p/100);
   return round2(rows.reduce((s,r)=>s+round2(sg*num(r.imposta)*p/100),0));}
-function feLabelSaldata(f){if(f.compensa&&f.compensa.length)return 'Compensata';if(feIsNC(f))return f.tipo==='attiva'?'Rimborsata al cliente':'Rimborsata';return f.tipo==='attiva'?'Incassata':'Pagata';}
+function feLabelSaldata(f){if(f.compensa&&f.compensa.length)return f.compensa.some(c=>c.auto)?'Compensata (auto)':'Compensata';if(feIsNC(f))return f.tipo==='attiva'?'Rimborsata al cliente':'Rimborsata';return f.tipo==='attiva'?'Incassata':'Pagata';}
 function feResiduo(f){const rit=num(f.ritenuta||0),comp=feCompensato(f);if((f.alloc&&f.alloc.length)||comp>0.005)return round2(num(f.totale)-fePagato(f)-rit-comp);return f.pagata?0:round2(num(f.totale)-rit);}
 function feNetto(f){return (f.pagamenti&&f.pagamenti.length)?round2(f.pagamenti.reduce((s,p)=>s+num(p.importo),0)):0;}
 function feStato(f){if(f.saldoForzato||num(f.ritenuta||0)>0.005)return 'saldata';if((f.alloc&&f.alloc.length)||(f.compensa&&f.compensa.length))return feResiduo(f)<=0.005?'saldata':'parziale';return f.pagata?'saldata':'aperta';}
@@ -6857,13 +6862,14 @@ function feParse(xml,fileName){
   const imposta=riep.reduce((s,r)=>s+r.imposta,0);
   const pagamenti=findAll('DettaglioPagamento').map(p=>({scadenza:txt('DataScadenzaPagamento',p),importo:num(txt('ImportoPagamento',p)),modalita:txt('ModalitaPagamento',p)}));
   const descr=findAll('DettaglioLinee').map(l=>({descrizione:txt('Descrizione',l),quantita:txt('Quantita',l),um:txt('UnitaMisura',l),prezzo:num(txt('PrezzoTotale',l))}));
+  const collegate=findAll('DatiFattureCollegate').map(x=>({numero:txt('IdDocumento',x),data:txt('Data',x)})).filter(x=>x.numero);
   const mia=feMiaPiva(),cedD=(cedPiva||'').replace(/\D/g,'');
   const attiva=cedD===mia;
   return {id:uid(),chiave:(attiva?'A':'P')+'|'+cedD+'|'+(cessPiva||'').replace(/\D/g,'')+'|'+numero+'|'+data,
     fileName:fileName||'',tipo:attiva?'attiva':'passiva',numero,data,tipoDoc,
     controparteNome:attiva?nomeDi(cess):nomeDi(cedente),contropartePiva:attiva?cessPiva:cedPiva,
     imponibile:round2(imponibile),imposta:round2(imposta),totale:round2(totDoc||imponibile+imposta),
-    aliquote:riep,pagamenti,righe:descr,pagata:false,dataPag:''};
+    aliquote:riep,pagamenti,righe:descr,collegate,pagata:false,dataPag:''};
 }
 async function feImport(input){
   const files=[...input.files];input.value='';
@@ -6892,8 +6898,9 @@ async function feImport(input){
     }catch(e){console.error(e);err++;}
   }
   if(added)logAction('Fatture elettroniche importate',added+' fatture');
+  const comp=feAutoCompensa(true);
   persist();render();
-  toast(`Importate ${added} fatture`+(skip?` · ${skip} già presenti/ignorate`:'')+(err?` · ${err} non lette`:''));
+  toast(`Importate ${added} fatture`+(skip?` · ${skip} già presenti/ignorate`:'')+(err?` · ${err} non lette`:'')+(comp?` · ${comp} ${comp===1?'nota di credito compensata':'note di credito compensate'} in automatico`:''));
 }
 function feFiltra(){
   let rows=[...S.fattureEl];
@@ -6979,6 +6986,7 @@ function feSalvaManuale(){
   persist();render();toast('Fattura aggiunta');return true;
 }
 function renderFattureEl(c){
+  feAutoCompensa();
   setActions(`<label class="btn primary" style="cursor:pointer">${svg(IC.plus)} Importa XML / ZIP
       <input type="file" multiple accept=".xml,.zip,.p7m" style="display:none" onchange="feImport(this)"></label>
     <button class="btn" onclick="feAddManuale()">${svg(IC.plus)} Aggiungi manualmente (PDF)</button>
@@ -7120,10 +7128,53 @@ function feCompensa(aId,bId){
 }
 function feAnnullaCompensa(id){
   const f=S.fattureEl.find(x=>x.id===id);if(!f||!(f.compensa&&f.compensa.length))return;
-  (f.compensa||[]).forEach(c=>{const o=S.fattureEl.find(x=>x.id===c.feId);if(o&&o.compensa){o.compensa=o.compensa.filter(z=>z.feId!==f.id);if(!o.compensa.length)delete o.compensa;feSyncPagata(o);}});
-  delete f.compensa;feSyncPagata(f);
+  const eraAuto=f.compensa.some(c=>c.auto); // annullata a mano: quei documenti non si ricompensano più da soli
+  // un documento compensato era aperto: tolta la compensazione (e senza pagamenti in banca) torna aperto
+  const riapri=x=>{if(!(x.alloc&&x.alloc.length)&&!(x.compensa&&x.compensa.length)&&!x.saldoForzato&&!(num(x.ritenuta||0)>0.005))x.pagata=false;};
+  (f.compensa||[]).forEach(c=>{const o=S.fattureEl.find(x=>x.id===c.feId);if(o&&eraAuto)o.noAutoComp=true;if(o&&o.compensa){o.compensa=o.compensa.filter(z=>z.feId!==f.id);if(!o.compensa.length)delete o.compensa;riapri(o);feSyncPagata(o);}});
+  delete f.compensa;if(eraAuto)f.noAutoComp=true;riapri(f);feSyncPagata(f);
   logAction('Annulla compensazione',f.numero||'?');
   persist();render();closeModal();toast('Compensazione annullata');
+}
+/* ---- Compensazione AUTOMATICA nota di credito <-> fattura stornata ----
+   Per ogni nota di credito elettronica ancora aperta cerca la fattura che storna, in quest'ordine:
+   1) il riferimento nell'XML (DatiFattureCollegate, salvato all'import);
+   2) la nota di credito del gestionale collegata alla fattura stornata (che ha la sua elettronica);
+   3) il testo delle righe (es. "storno della fattura n° FPR 35/26"), solo se indica UNA sola fattura aperta.
+   Compensa solo documenti della stessa controparte, con la fattura ancora aperta e non successiva alla nota.
+   Se una compensazione automatica viene annullata a mano, quei documenti non vengono più compensati da soli. */
+function feNumNorm(s){return String(s||'').toUpperCase().replace(/\s+/g,' ').trim();}
+function feStessaControparte(a,b){const pa=String(a.contropartePiva||'').replace(/\D/g,''),pb=String(b.contropartePiva||'').replace(/\D/g,'');if(pa&&pb)return pa===pb;return bNorm(a.controparteNome||'')===bNorm(b.controparteNome||'');}
+function feNCTarget(nc){
+  const aperte=S.fattureEl.filter(x=>x.id!==nc.id&&x.tipo===nc.tipo&&!feIsNC(x)&&!x.noAutoComp&&feStato(x)!=='saldata'&&feResiduo(x)>0.005&&feStessaControparte(x,nc)&&(!x.data||!nc.data||x.data<=nc.data));
+  if(!aperte.length)return null;
+  const col=(nc.collegate||[]).map(c=>feNumNorm(c.numero)).filter(Boolean);
+  if(col.length){const m=aperte.filter(x=>col.includes(feNumNorm(x.numero)));return m.length===1?m[0]:null;}
+  if(nc.tipo==='attiva'&&Array.isArray(S.fatture)){
+    const ni=S.fatture.find(n=>fattIsNC(n)&&n.rifFatturaId&&fatturaFE(n)===nc);
+    const rf=ni&&fattNCRif(ni)?fatturaFE(fattNCRif(ni)):null;
+    if(rf)return aperte.includes(rf)?rf:null;
+  }
+  const testo=' '+feNumNorm((nc.righe||[]).map(r=>r.descrizione||'').join(' '))+' ';
+  const m=aperte.filter(x=>{const n=feNumNorm(x.numero);if(n.replace(/[^A-Z0-9]/g,'').length<3)return false;
+    const re=new RegExp('(^|[^A-Z0-9/])'+n.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?![A-Z0-9/])');return re.test(testo);});
+  return m.length===1?m[0]:null;
+}
+function feAutoCompensa(noPersist){
+  if(sbBooting||!Array.isArray(S.fattureEl))return 0;
+  let n=0;
+  S.fattureEl.filter(f=>feIsNC(f)&&!f.noAutoComp&&!(f.compensa&&f.compensa.length)&&feStato(f)!=='saldata'&&feResiduo(f)>0.005).forEach(nc=>{
+    const fa=feNCTarget(nc);if(!fa)return;
+    const imp=round2(Math.min(feResiduo(nc),feResiduo(fa)));if(imp<=0.005)return;
+    const d=today();
+    nc.compensa=[{feId:fa.id,imp,data:d,auto:true}];
+    fa.compensa=fa.compensa||[];fa.compensa.push({feId:nc.id,imp,data:d,auto:true});
+    feSyncPagata(nc);feSyncPagata(fa);
+    logAction('Compensazione automatica NC/fattura',(nc.numero||'?')+' <-> '+(fa.numero||'?')+' € '+eur(imp));
+    n++;
+  });
+  if(n&&!noPersist)persist();
+  return n;
 }
 function feToggleSel(id,ck){if(ck)feSel.add(id);else feSel.delete(id);render();}
 function feSelAll(ck){const rows=feFiltra();if(ck)rows.forEach(f=>feSel.add(f.id));else rows.forEach(f=>feSel.delete(f.id));render();}
@@ -7745,6 +7796,7 @@ function nuovaNotaCredito(fatturaId){
 
 /* ===================== FATTURE ===================== */
 function renderFatture(c){
+  feAutoCompensa();
   fattureSyncIncassi();
   setActions(`<button class="btn" onclick="stampaRegistroFatture()">${svg(IC.print)} Registro</button>
     <button class="btn" onclick="nuovaNotaCredito()">${svg(IC.plus)} Nota di credito</button>

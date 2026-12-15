@@ -841,6 +841,8 @@ function runSelfTests(){
     S.fattureEl.push({id:'e3',tipo:'attiva',tipoDoc:'TD04',numero:'FPR 5/26',data:'2026-04-10',controparteNome:'Cliente',totale:80,pagamenti:[],righe:[{descrizione:'Storno totale della fattura n° FPR 4/26 del 01/04/2026'}]});
     S.fattureEl.find(x=>x.id==='e2').controparteNome='Cliente';
     feAutoCompensa(true);
+    ok('Fattura chiusa con NC elettronica = stornata, non incassata', (()=>{const fy=S.fatture.find(f=>f.id==='fy');return fy.incassata&&fattStornata(fy)&&fattIncassatoNetto(fy)===0;})());
+    ok('Numero proposto dopo l’ultima FPR emessa su Aruba', fattNextNumber(2026).numero===Math.max(nextNumber('fattura',2026).numero,10)&&!!feAttivaFPR(5,2026)&&feIsNC(feAttivaFPR(5,2026)));
     ok('Compensazione automatica NC/fattura stornata', feStato(S.fattureEl.find(x=>x.id==='e2'))==='saldata'&&feStato(S.fattureEl.find(x=>x.id==='e3'))==='saldata'&&!scadItems().some(r=>r.id==='e2'||r.id==='e3'));
     // validazioni
     ok('P.IVA valida', validaPivaIt('01983311000')===true);
@@ -1551,7 +1553,7 @@ function renderDashboard(c){
           <td class="strong">${x.numero}/${x.anno}${fattIsNC(x)?' <span class="pill danger" style="font-size:10px">NC</span>':''}</td>
           <td>${esc(clienteName(x.clienteId))}<div class="sub">${dmy(x.data)}</div></td>
           <td class="num strong"${fattIsNC(x)?' style="color:var(--danger)"':''}>${fattIsNC(x)?'− ':''}€ ${eur(x.totale)}</td>
-          <td class="actions">${fattIsNC(x)?(ncAssorbita(x)?'<span class="pill grey">A riduzione</span>':(x.incassata?'<span class="pill ok">Rimborsata</span>':'<span class="pill warn">Da rimborsare</span>')):(x.incassata?'<span class="pill ok">Incassata</span>':(fattResiduo(x)<=0.005?'<span class="pill grey">Stornata</span>':'<span class="pill warn">Da incassare</span>'))}</td>
+          <td class="actions">${fattIsNC(x)?(ncAssorbita(x)?'<span class="pill grey">A riduzione</span>':(x.incassata?'<span class="pill ok">Rimborsata</span>':'<span class="pill warn">Da rimborsare</span>')):(fattStornata(x)?'<span class="pill grey">Stornata</span>':(x.incassata?'<span class="pill ok">Incassata</span>':'<span class="pill warn">Da incassare</span>'))}</td>
         </tr>`).join('')}</tbody></table>`:emptyState('invoice','Nessuna fattura','Crea la prima fattura.')}
       </div>
     </div>`;
@@ -3160,9 +3162,12 @@ function estrattoContoCliente(id){
   // note di credito: sottraggono dal fatturato; se riducono una fattura aperta sono già nel suo residuo, altrimenti sono un credito del cliente
   const tot=ft.reduce((s,f)=>s+fattTotS(f),0);
   const resRiga=f=>fattIsNC(f)?(ncDaRimborsare(f)?-num(f.totale):0):fattResiduo(f);
-  const statoRiga=f=>fattIsNC(f)?(ncAssorbita(f)?'A riduzione fatt. '+fattNCRif(f).numero+'/'+fattNCRif(f).anno:(f.incassata?'Rimborsata':'Da rimborsare')):(f.incassata?'Incassata':(fattResiduo(f)<=0.005?'Stornata':'Da incassare'));
+  const statoRiga=f=>fattIsNC(f)?(ncAssorbita(f)?'A riduzione fatt. '+fattNCRif(f).numero+'/'+fattNCRif(f).anno:(f.incassata?'Rimborsata':'Da rimborsare')):(fattStornata(f)?'Stornata '+fattStornoTxt(f):(f.incassata?'Incassata':'Da incassare'));
   const residuo=round2(ft.reduce((s,f)=>s+resRiga(f),0));
-  const incassato=round2(tot-residuo);
+  // incassato vero (le fatture chiuse con note di credito non sono incassi); i rimborsi fatti riducono l'incassato
+  const incassato=round2(ft.reduce((s,f)=>s+fattIncassatoNetto(f),0)-ft.filter(f=>fattIsNC(f)&&f.incassata&&!ncAssorbita(f)).reduce((s,f)=>s+num(f.totale),0));
+  // storni fatti solo con la nota di credito elettronica (senza la nota di credito nel gestionale)
+  const stornatoFE=round2(tot-incassato-residuo);
   const m=f=>fattIsNC(f)?'− ':'';
   const sotto=[cli.partitaIva?'P.IVA '+cli.partitaIva:'',cli.citta||''].filter(Boolean).join(' · ');
   const html=`<div class="doc">${registroHead('ESTRATTO CONTO CLIENTE',cli.ragioneSociale+(sotto?' · '+sotto:''))}
@@ -3170,12 +3175,13 @@ function estrattoContoCliente(id){
     <tbody>${ft.length?ft.map(f=>`<tr><td>${f.numero}/${f.anno}${fattIsNC(f)?' NC':''}</td><td>${f.data?dmy(f.data):''}</td><td style="text-align:left">${esc(fatturaRifLabel(f))}</td><td>${f.scadenza?dmy(f.scadenza):''}</td><td class="n">${m(f)}€ ${eur(f.totale)}</td><td>${esc(statoRiga(f))}</td><td class="n">${Math.abs(resRiga(f))>0.005?(resRiga(f)<0?'− ':'')+'€ '+eur(Math.abs(resRiga(f))):'—'}</td></tr>`).join(''):'<tr><td colspan="7">Nessuna fattura per questo cliente.</td></tr>'}
     <tr style="border-top:2px solid #333"><td colspan="4" style="text-align:right"><b>Totale fatturato${ft.some(fattIsNC)?' al netto delle note di credito':''}</b></td><td class="n"><b>€ ${eur(tot)}</b></td><td></td><td></td></tr>
     <tr><td colspan="4" style="text-align:right">Incassato</td><td class="n">€ ${eur(incassato)}</td><td></td><td></td></tr>
+    ${Math.abs(stornatoFE)>0.005?`<tr><td colspan="4" style="text-align:right">Stornato con note di credito elettroniche</td><td class="n">€ ${eur(stornatoFE)}</td><td></td><td></td></tr>`:''}
     <tr><td colspan="4" style="text-align:right"><b>${residuo<-0.005?'Credito del cliente da rimborsare':'Residuo da incassare'}</b></td><td class="n"><b>€ ${eur(Math.abs(residuo))}</b></td><td></td><td class="n"><b>€ ${eur(Math.abs(residuo))}</b></td></tr></tbody></table>
     <div class="fattura-legal">Prospetto riepilogativo a uso interno alla data del ${dmy(today())}.</div></div>`;
   const reg={titolo:'ESTRATTO CONTO CLIENTE',sotto:cli.ragioneSociale+(sotto?' · '+sotto:''),
     cols:[{title:'Fattura',w:20},{title:'Data',w:20},{title:'Riferimento',w:52},{title:'Scad.',w:20},{title:'Totale',w:24,align:'right'},{title:'Stato',w:26},{title:'Residuo',w:24,align:'right'}],
     rows:ft.map(f=>[f.numero+'/'+f.anno+(fattIsNC(f)?' NC':''),f.data?dmy(f.data):'',fatturaRifLabel(f),f.scadenza?dmy(f.scadenza):'',m(f)+'€ '+eur(f.totale),statoRiga(f),Math.abs(resRiga(f))>0.005?(resRiga(f)<0?'− ':'')+'€ '+eur(Math.abs(resRiga(f))):'—']),
-    tot:`Fatturato € ${eur(tot)} · Incassato € ${eur(incassato)} · Residuo € ${eur(residuo)}`};
+    tot:`Fatturato € ${eur(tot)} · Incassato € ${eur(incassato)}${Math.abs(stornatoFE)>0.005?` · Stornato con NC elettroniche € ${eur(stornatoFE)}`:''} · Residuo € ${eur(residuo)}`};
   openPreview({type:'registro',reg,title:'Estratto conto '+cli.ragioneSociale,filename:'Estratto_conto_'+(cli.ragioneSociale||'cliente').replace(/[^a-zA-Z0-9]+/g,'_'),
     email:{to:cli.email||cli.pec||'',subject:`Estratto conto - ${cli.ragioneSociale}`,body:`Buongiorno,\nin allegato l'estratto conto aggiornato.\n${residuo<-0.005?'A vostro credito: € '+eur(Math.abs(residuo)):'Residuo da incassare: € '+eur(residuo)}.\n\nCava Basalto Laghetto srl`}},html);
 }
@@ -5908,7 +5914,7 @@ function scadItems(){
     const res=fattResiduo(f);if(res<=0.005)return;
     const nc=fattNCdi(f).filter(ncAssorbita);
     out.push({dir:'incasso',data:f.scadenza||'',dataDoc:f.data||'',importo:res,desc:`Fattura ${f.numero}/${f.anno}`+(nc.length?` (al netto di NC ${nc.map(n=>n.numero+'/'+n.anno).join(', ')})`:''),contro:clienteName(f.clienteId)||'',origine:'Fattura interna (elettronica non ancora emessa)',kind:'fint',id:f.id,feId:''});});
-  S.fattureEl.filter(f=>!f.pagata&&!raEx.fe.has(f.id)).forEach(f=>{const nc=feIsNC(f);const dir=(f.tipo==='attiva')!==nc?'incasso':'pagamento';const scad=(f.pagamenti&&f.pagamenti[0]&&f.pagamenti[0].scadenza)?f.pagamenti[0].scadenza:(f.data||'');
+  S.fattureEl.filter(f=>!f.pagata&&!raEx.fe.has(f.id)&&feResiduo(f)>0.005).forEach(f=>{const nc=feIsNC(f);const dir=(f.tipo==='attiva')!==nc?'incasso':'pagamento';const scad=(f.pagamenti&&f.pagamenti[0]&&f.pagamenti[0].scadenza)?f.pagamenti[0].scadenza:(f.data||'');
     out.push({dir,data:scad,dataDoc:f.data||'',importo:feResiduo(f),desc:`${nc?'Nota di credito':'Fattura'} ${f.numero||''}`+(nc?(f.tipo==='attiva'?' · rimborso al cliente':' · rimborso dal fornitore'):''),contro:f.controparteNome||'',origine:'Fattura elettronica',kind:'fel',id:f.id,feId:f.id,azioneLab:nc?'Segna rimborsata':''});});
   // IVA da versare (liquidazione periodica chiusa, non ancora registrata come versata, scadenza da oggi in poi)
   try{const t=today();[String(+t.slice(0,4)-1),t.slice(0,4)].forEach(a=>ivaLiqCalc(a).forEach(p=>{
@@ -7699,7 +7705,7 @@ function renderReportStat(c){
   const fatt=S.fatture.filter(f=>String(f.anno)===y);
   const ddtY=S.ddt.filter(d=>String(d.anno)===y);
   const fatturato=fatt.reduce((s,f)=>s+fattTotS(f),0); // al netto delle note di credito
-  const incassato=fatt.filter(f=>!fattIsNC(f)&&f.incassata).reduce((s,f)=>s+fattNetto(f),0)-fatt.filter(f=>fattIsNC(f)&&f.incassata&&!ncAssorbita(f)).reduce((s,f)=>s+num(f.totale),0);
+  const incassato=fatt.reduce((s,f)=>s+fattIncassatoNetto(f),0)-fatt.filter(f=>fattIsNC(f)&&f.incassata&&!ncAssorbita(f)).reduce((s,f)=>s+num(f.totale),0);
   const daIncassare=S.fatture.reduce((s,f)=>s+fattResiduo(f),0);
   // fatturato per mese
   const mesi=['gen','feb','mar','apr','mag','giu','lug','ago','set','ott','nov','dic'];
@@ -7785,12 +7791,44 @@ function fattNetto(f){if(fattIsNC(f))return 0;const nc=fattNCdi(f).filter(ncAsso
 function fattResiduo(f){return (fattIsNC(f)||f.incassata)?0:fattNetto(f);}
 function ncDaRimborsare(n){return fattIsNC(n)&&!n.incassata&&!ncAssorbita(n);}
 function fattRifTxt(f){return f?`n. ${f.numero}/${f.anno} del ${dmy(f.data)}`:'';}
+/* Parte della fattura chiusa compensando la sua elettronica con note di credito elettroniche: NON è un incasso */
+function feCompNC(fe){return round2(((fe&&fe.compensa)||[]).reduce((s,c)=>{const o=S.fattureEl.find(x=>x.id===c.feId);return s+((o&&feIsNC(o))?num(c.imp):0);},0));}
+function fattCompNC(f){if(fattIsNC(f))return 0;const fe=fatturaFE(f);return (fe&&!feIsNC(fe))?feCompNC(fe):0;}
+/* quanto della fattura è stato davvero incassato (al netto delle note di credito, interne o compensate sull'elettronica) */
+function fattIncassatoNetto(f){if(fattIsNC(f)||!f.incassata)return 0;return Math.max(0,round2(Math.min(fattNetto(f),num(f.totale)-fattCompNC(f))));}
+/* fattura annullata da note di credito: nulla incassato e nulla da incassare */
+function fattStornata(f){if(fattIsNC(f))return false;if(!fattNCdi(f).length&&fattCompNC(f)<=0.005)return false;return f.incassata?fattIncassatoNetto(f)<=0.005:fattResiduo(f)<=0.005;}
+function fattStornoTxt(f){const fe=fatturaFE(f);const feNC=(((fe&&fe.compensa)||[]).map(c=>S.fattureEl.find(x=>x.id===c.feId)).filter(o=>o&&feIsNC(o)).map(o=>o.numero));
+  const nomi=feNC.length?feNC:fattNCdi(f).map(n=>n.numero+'/'+n.anno);return nomi.length?'con nota di credito '+nomi.join(', '):'con nota di credito';}
+/* ---- Numerazione allineata ad Aruba ----
+   Il numero proposto non scende mai sotto l'ultima FPR n/aa già emessa su Aruba (fatture e note di credito
+   condividono la serie): così un nuovo documento non prende il numero di uno già emesso. */
+function feFPRnum(e,yy){const m=String((e&&e.numero)||'').match(/^FPR\s*(\d+)\s*\/\s*(\d+)$/i);return (m&&+m[2]===+yy)?+m[1]:0;}
+function feAttivaFPR(n,anno){const yy=String(anno).slice(-2);return (S.fattureEl||[]).find(e=>e.tipo==='attiva'&&feFPRnum(e,yy)===+n)||null;}
+function fattFEnonRegistrate(anno){const yy=String(anno).slice(-2);return (S.fattureEl||[]).filter(e=>e.tipo==='attiva'&&feFPRnum(e,yy)).map(e=>({n:feFPRnum(e,yy),e}))
+  .filter(x=>!S.fatture.some(f=>+f.numero===x.n&&String(f.anno)===String(anno))).sort((a,b)=>a.n-b.n);}
+function fattNextNumber(y){y=y||new Date().getFullYear();const base=nextNumber('fattura',y);const yy=String(y).slice(-2);
+  const mx=(S.fattureEl||[]).filter(e=>e.tipo==='attiva').reduce((m,e)=>Math.max(m,feFPRnum(e,yy)),0);return {numero:Math.max(base.numero,mx+1),anno:y};}
+function fatturaNumHint(){
+  const el=document.getElementById('f-num-fe');if(!el)return;
+  const n=parseInt((document.getElementById('f-num')||{}).value)||0;const y=yearOf((document.getElementById('f-data')||{}).value);
+  const fe=n?feAttivaFPR(n,y):null;const nr=fattFEnonRegistrate(y).filter(x=>x.n!==n);let h='';
+  if(fe){const ok=feIsNC(fe)===fattNcMode;h=`<div style="color:${ok?'var(--ok)':'var(--danger)'}">Su Aruba: ${esc(fe.numero)} · ${feIsNC(fe)?'nota di credito':'fattura'} di € ${eur(fe.totale)} · ${esc(fe.controparteNome||'')}${ok?'':' — tipo diverso: usa un altro numero'}</div>`;}
+  else if(n)h=`<div>Numero non ancora usato su Aruba</div>`;
+  if(nr.length)h+=`<div>Emesse su Aruba e non ancora registrate qui: ${nr.map(x=>x.n+(feIsNC(x.e)?' (nota di credito)':'')).join(', ')}</div>`;
+  el.innerHTML=h;
+}
 /* Nuova nota di credito: vuota oppure a storno di una fattura (stesso cliente, righe copiate) */
 function nuovaNotaCredito(fatturaId){
   const f=fatturaId?S.fatture.find(x=>x.id===fatturaId&&!fattIsNC(x)):null;
   const dup={tipoDoc:'NC',data:today(),righe:[],modalitaPagamento:'',scadenza:''};
   if(f){dup.clienteId=f.clienteId;dup.rifFatturaId=f.id;dup.libera=!!f.libera;
-    dup.righe=JSON.parse(JSON.stringify(f.righe||[])).map(r=>({...r,descrizione:fatturaRigaDesc(r,f),descManuale:true}));}
+    dup.righe=JSON.parse(JSON.stringify(f.righe||[])).map(r=>({...r,descrizione:fatturaRigaDesc(r,f),descManuale:true}));
+    // nota di credito già emessa su Aruba per questa fattura e non ancora registrata qui: ne propone numero e data
+    const fe=fatturaFE(f);
+    if(fe){const ncFE=S.fattureEl.filter(x=>x.tipo==='attiva'&&feIsNC(x)&&(((x.compensa||[]).some(c=>c.feId===fe.id))||(!x.compensa&&feNCTarget(x)===fe)))
+        .find(x=>{const n=feFPRnum(x,String(yearOf(x.data||today())).slice(-2));return n&&!S.fatture.some(d=>+d.numero===n&&String(d.anno)===String(yearOf(x.data)));});
+      if(ncFE){dup.__numero=feFPRnum(ncFE,String(yearOf(ncFE.data)).slice(-2));dup.data=ncFE.data;}}}
   openFatturaForm(null,dup);
 }
 
@@ -7806,7 +7844,7 @@ function renderFatture(c){
   if(f.anno)rows=rows.filter(x=>String(x.anno)===String(f.anno));
   if(f.stato==='scadute')rows=rows.filter(x=>fattResiduo(x)>0.005&&x.scadenza&&x.scadenza<today());
   if(f.stato==='dascad')rows=rows.filter(x=>fattResiduo(x)>0.005&&x.scadenza&&x.scadenza>=today());
-  if(f.stato==='incassate')rows=rows.filter(x=>!fattIsNC(x)&&x.incassata);
+  if(f.stato==='incassate')rows=rows.filter(x=>!fattIsNC(x)&&x.incassata&&!fattStornata(x));
   if(f.stato==='dainc')rows=rows.filter(x=>fattResiduo(x)>0.005);
   if(f.stato==='nc')rows=rows.filter(x=>fattIsNC(x));
   const term=(searchTerm.fatture||'').toLowerCase().trim();
@@ -7828,7 +7866,7 @@ function renderFatture(c){
             <td class="strong">${x.numero}/${x.anno}${fattIsNC(x)?`<div><span class="pill danger" style="font-size:10px">Nota di credito</span></div>`:''}</td>
             <td class="sub">${dmy(x.data)}</td>
             <td>${esc(clienteName(x.clienteId))}</td>
-            <td class="sub">${esc(fatturaRifLabel(x))}${(()=>{const fe=fatturaFE(x);const lk=fe?`<span class="golink" onclick="goHighlight('fattureEl','fe-${fe.id}')">${fattIsNC(x)?'NC':'Fatt.'} elettr. ${esc(fe.numero)} ↗</span>`:`<span style="color:var(--warn)">${fattIsNC(x)?'NC elettronica':'FE'} non ancora emessa</span>`;const inc=(x.incassata&&!fattIsNC(x))?`<span style="color:var(--ok)"> · ✓ incassata${x.dataIncasso?' il '+dmy(x.dataIncasso):''}${x.incassoAuto?' (auto)':''}</span>`:'';const ncs=fattNCdi(x).map(n=>`<div style="margin-top:2px;color:var(--danger)">Nota di credito ${n.numero}/${n.anno}: − € ${eur(n.totale)}</div>`).join('');return `<div style="margin-top:2px">${lk}${inc}</div>${ncs}`;})()}</td>
+            <td class="sub">${esc(fatturaRifLabel(x))}${(()=>{const fe=fatturaFE(x);const lk=fe?`<span class="golink" onclick="goHighlight('fattureEl','fe-${fe.id}')">${fattIsNC(x)?'NC':'Fatt.'} elettr. ${esc(fe.numero)} ↗</span>`:`<span style="color:var(--warn)">${fattIsNC(x)?'NC elettronica':'FE'} non ancora emessa</span>`;const inc=(x.incassata&&!fattIsNC(x))?(fattStornata(x)?`<span class="sub"> · stornata</span>`:`<span style="color:var(--ok)"> · ✓ incassata${x.dataIncasso?' il '+dmy(x.dataIncasso):''}${x.incassoAuto?' (auto)':''}</span>`):'';const ncs=fattNCdi(x).map(n=>`<div style="margin-top:2px;color:var(--danger)">Nota di credito ${n.numero}/${n.anno}: − € ${eur(n.totale)}</div>`).join('');return `<div style="margin-top:2px">${lk}${inc}</div>${ncs}`;})()}</td>
             <td>${fatturaScadenzaCell(x)}</td>
             <td class="num sub">${sgn(x)}€ ${eur(x.imponibile)}</td>
             <td class="num sub">${sgn(x)}€ ${eur(x.imposta)}</td>
@@ -7872,8 +7910,8 @@ function fatturaScadenzaCell(f){
     if(f.incassata)return `<span class="pill ok">${svg(IC.check,1.7)} Rimborsata</span>${f.dataIncasso?`<div class="sub">${dmy(f.dataIncasso)}${f.incassoAuto?' (auto)':''}</div>`:''}`;
     return `<span class="pill warn">Da rimborsare</span><div class="sub">o compensare col cliente</div>`;
   }
-  if(!f.incassata&&fattNCdi(f).length&&fattResiduo(f)<=0.005)return `<span class="pill grey">Stornata</span><div class="sub">nulla da incassare</div>`;
-  if(f.incassata)return `<span class="pill ok">${svg(IC.check,1.7)} Incassata</span>${f.dataIncasso?`<div class="sub">${dmy(f.dataIncasso)}</div>`:''}`;
+  if(fattStornata(f))return `<span class="pill grey">Stornata</span><div class="sub">${esc(fattStornoTxt(f))} · nulla da incassare</div>`;
+  if(f.incassata){const cn=fattCompNC(f);return `<span class="pill ok">${svg(IC.check,1.7)} Incassata</span>${f.dataIncasso?`<div class="sub">${dmy(f.dataIncasso)}</div>`:''}${cn>0.005?`<div class="sub">€ ${eur(fattIncassatoNetto(f))} · € ${eur(cn)} stornati con NC</div>`:''}`;}
   if(!f.scadenza)return `<span class="sub">—</span>${f.modalitaPagamento?`<div class="sub">${esc(f.modalitaPagamento)}</div>`:''}`;
   const gg=Math.round((new Date(f.scadenza)-new Date(today()))/86400000);
   const cls=gg<0?'danger':(gg<=7?'warn':'grey');
@@ -8044,7 +8082,7 @@ function openFatturaForm(id,dup){
   fattRaMode=fattRaLink||(isEdit&&f.raId)||null; // fattura di un contratto R.A. con anticipo: righe con U.M. e quantità
   const isNC=fattIsNC(f);fattNcMode=isNC;
   {const r=isNC?fattNCRif(f):null;fattNcFull=isNC&&(f.libera===false||(!!r&&!r.libera&&f.libera!==true));}
-  const nn=isEdit?{numero:f.numero,anno:f.anno}:nextNumber('fattura');
+  const nn=isEdit?{numero:f.numero,anno:f.anno}:(f.__numero?{numero:f.__numero,anno:yearOf(f.data||today())}:fattNextNumber(yearOf(f.data||today())));
   const clienteOpts=`<option value="">— seleziona —</option>`+S.clienti.map(c=>`<option value="${c.id}" ${f.clienteId===c.id?'selected':''}>${esc(c.ragioneSociale)}</option>`).join('');
   const matOpts=`<option value="">+ aggiungi da materiale…</option>`+S.materiali.map(m=>`<option value="${m.id}">${esc(m.descrizione)}</option>`).join('');
   const pagOpts=(isNC?`<option value="">— non indicata —</option>`:'')+S.modalitaPagamento.map(p=>`<option ${f.modalitaPagamento===p.nome?'selected':''}>${esc(p.nome)}</option>`).join('');
@@ -8054,7 +8092,7 @@ function openFatturaForm(id,dup){
       ? `<div class="note">${svg(IC.invoice)}<div><b>Nota di credito</b>: stessa numerazione delle fatture (su Aruba esce come FPR n./aa, tipo documento TD04). Scegli la fattura da stornare e le sue righe vengono copiate: lasciale tutte per uno <b>storno totale</b>, oppure togli righe o cambia importi per uno <b>storno parziale</b>. Se la fattura non è ancora incassata, la nota di credito ne riduce l&rsquo;importo da incassare; se è già incassata, la nota resta come rimborso da fare al cliente.</div></div>`
       : `<div class="note">${svg(IC.invoice)}<div>Fattura <b>da DDT</b> (spunta i documenti), <b>da contratto</b> (fornitura, nolo o affitto) oppure <b>libera</b>: senza riferimenti bastano descrizione, importo e IVA — utile ad esempio per vendere un mezzo.</div></div>`}
     <div class="form-grid">
-      <div class="field"><label>${isNC?'Nota di credito n.':'Fattura n.'}</label><input id="f-num" type="number" value="${nn.numero}" data-anno="${nn.anno}"><span class="hint" id="f-num-anno">Anno ${nn.anno}${isNC?' · numerazione delle fatture':''}</span></div>
+      <div class="field"><label>${isNC?'Nota di credito n.':'Fattura n.'}</label><input id="f-num" type="number" value="${nn.numero}" data-anno="${nn.anno}" oninput="fatturaNumHint()"><span class="hint" id="f-num-anno">Anno ${nn.anno}${isNC?' · numerazione delle fatture':''}</span><div class="hint" id="f-num-fe"></div></div>
       <div class="field"><label>Data</label><input id="f-data" type="date" value="${f.data||today()}" onchange="fatturaOnDate()"></div>
       <div class="field col2"><label>Cliente <span class="req">*</span></label><div class="with-add"><select id="f-cliente" onchange="fatturaOnCliente()">${clienteOpts}</select>${qaBtn("quickAddInto('clienti','f-cliente',{},()=>fatturaOnCliente())")}</div></div>
       ${isNC?`
@@ -8111,6 +8149,7 @@ function openFatturaForm(id,dup){
     document.getElementById('f-pag').dataset.touched='1';
     if(f.scadenza)document.getElementById('f-scad').dataset.touched='1';
   }
+  fatturaNumHint();
   if(isNC){fatturaNcRefreshRif(f.rifFatturaId||'');fatturaUpdateMode();return;}
   fatturaLoadDDT(f.ddtIds||[]);fatturaUpdateMode();fatturaApplyListino();
 }
@@ -8158,10 +8197,11 @@ function fatturaOnDate(){
   const y=yearOf(document.getElementById('f-data').value);
   const numEl=document.getElementById('f-num');
   if(String(y)!==numEl.dataset.anno){
-    numEl.value=nextNumber('fattura',y).numero;
+    numEl.value=fattNextNumber(y).numero;
     numEl.dataset.anno=String(y);
   }
   const hint=document.getElementById('f-num-anno');if(hint)hint.textContent='Anno '+y;
+  fatturaNumHint();
   fatturaApplyListino();
 }
 function fatturaOnCliente(){if(fattNcMode){fatturaNcRefreshRif('');return;}fatturaRefreshContratti(document.getElementById('f-cliente').value);fatturaLoadDDT();fatturaUpdateMode();fatturaApplyListino();}
@@ -8330,6 +8370,17 @@ function saveFattura(id,anno){
   const righe=collectFatturaLines();
   if(righe.length===0){toast('Aggiungi almeno una riga');return false;}
   const isNC=fattNcMode;
+  {const nNum=parseInt(document.getElementById('f-num').value)||0,nAnno=yearOf(document.getElementById('f-data').value);
+   if(nNum){
+     const dup=S.fatture.find(x=>x.id!==id&&+x.numero===nNum&&String(x.anno)===String(nAnno));
+     if(dup){toast(`Il numero ${nNum}/${nAnno} è già usato: ${fattLabel(dup)} · ${clienteName(dup.clienteId)||''}`);return false;}
+     const fe=feAttivaFPR(nNum,nAnno);
+     if(fe){
+       if(feIsNC(fe)!==isNC){toast(`Su Aruba la ${fe.numero} è ${feIsNC(fe)?'una nota di credito':'una fattura'}: per questo documento usa un altro numero`);return false;}
+       const cli=clienteById(clienteId);const pc=String((cli&&cli.partitaIva)||'').replace(/\s/g,''),pf=String(fe.contropartePiva||'').replace(/\s/g,'');
+       if(/^\d{11}$/.test(pc)&&/^\d{11}$/.test(pf)&&pc!==pf){toast(`Su Aruba la ${fe.numero} è intestata a ${fe.controparteNome||'un altro cliente'}: controlla numero e cliente`);return false;}
+     }
+   }}
   const ddtIds=isNC?[]:[...document.querySelectorAll('.f-ddt:checked')].map(el=>el.value);
   const t=fatturaTotals(righe);
   const old=id?S.fatture.find(x=>x.id===id):null;
@@ -8348,7 +8399,7 @@ function saveFattura(id,anno){
   }
   if(old)(old.ddtIds||[]).forEach(did=>{const d=S.ddt.find(x=>x.id===did);if(d)d.fatturato=false;});
   const data={
-    id:id||uid(),numero:parseInt(document.getElementById('f-num').value)||nextNumber('fattura',yearOf(document.getElementById('f-data').value)).numero,
+    id:id||uid(),numero:parseInt(document.getElementById('f-num').value)||fattNextNumber(yearOf(document.getElementById('f-data').value)).numero,
     anno:yearOf(document.getElementById('f-data').value),data:document.getElementById('f-data').value||today(),
     clienteId,ddtIds,contrattoIds:[...fatturaContratti],contrattoId:fatturaContratti[0]||null,
     causaleManuale:document.getElementById('f-causale').value.trim(),
@@ -8838,7 +8889,7 @@ function stampaRegistroFatture(){
   if(f.stato==='scadute')rows=rows.filter(x=>fattResiduo(x)>0.005&&x.scadenza&&x.scadenza<today());
   if(f.stato==='dascad')rows=rows.filter(x=>fattResiduo(x)>0.005&&x.scadenza&&x.scadenza>=today());
   if(f.stato==='dainc')rows=rows.filter(x=>fattResiduo(x)>0.005);
-  if(f.stato==='incassate')rows=rows.filter(x=>!fattIsNC(x)&&x.incassata);
+  if(f.stato==='incassate')rows=rows.filter(x=>!fattIsNC(x)&&x.incassata&&!fattStornata(x));
   if(f.stato==='nc')rows=rows.filter(x=>fattIsNC(x));
   rows.sort((a,b)=>(a.anno-b.anno)||(a.numero-b.numero));
   const sotto=[f.anno?('Anno '+f.anno):'Tutti gli anni',{scadute:'scadute',dascad:'da incassare con scadenza futura',dainc:'da incassare',incassate:'incassate',nc:'solo note di credito'}[f.stato]||''].filter(Boolean).join(' · ');

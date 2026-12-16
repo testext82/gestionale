@@ -845,6 +845,7 @@ function runSelfTests(){
     ok('Numero proposto dopo l’ultima FPR emessa su Aruba', fattNextNumber(2026).numero===Math.max(nextNumber('fattura',2026).numero,10)&&!!feAttivaFPR(5,2026)&&feIsNC(feAttivaFPR(5,2026)));
     ok('Vista per materiale: una riga per materiale e TRASPORTO, U.M. dei DDT', (()=>{const g=raggruppaRighe([{descrizione:'Sabbia  (DDT 28/2026)',um:'Tonnellate',quantita:25.22,prezzoUnitario:12,aliquotaIva:22},{descrizione:'Trasporto merce (DDT 28/2026) — a corpo',um:'A Viaggio',quantita:1,prezzoUnitario:270,aliquotaIva:22},{descrizione:'Sabbia  (DDT 29/2026)',um:'Tonnellate',quantita:24.34,prezzoUnitario:12,aliquotaIva:22},{descrizione:'Trasporto merce (DDT 29/2026) — a corpo',um:'A Viaggio',quantita:1,prezzoUnitario:270,aliquotaIva:22}]);
       return g.length===2&&g[0].descrizione==='SABBIA'&&g[0].um==='Tonnellate'&&g[0].quantita===49.56&&g[1].descrizione==='TRASPORTO'&&g[1].quantita===2;})());
+    ok('P.IVA confrontata anche con prefisso IT', pivaNorm('IT17987921008')===pivaNorm('17987921008')&&feUmEstesa('QUI')==='Quintali'&&feUmEstesa('UNO')==='');
     ok('Compensazione automatica NC/fattura stornata', feStato(S.fattureEl.find(x=>x.id==='e2'))==='saldata'&&feStato(S.fattureEl.find(x=>x.id==='e3'))==='saldata'&&!scadItems().some(r=>r.id==='e2'||r.id==='e3'));
     // validazioni
     ok('P.IVA valida', validaPivaIt('01983311000')===true);
@@ -6869,7 +6870,8 @@ function feParse(xml,fileName){
   const imponibile=riep.reduce((s,r)=>s+r.imponibile,0);
   const imposta=riep.reduce((s,r)=>s+r.imposta,0);
   const pagamenti=findAll('DettaglioPagamento').map(p=>({scadenza:txt('DataScadenzaPagamento',p),importo:num(txt('ImportoPagamento',p)),modalita:txt('ModalitaPagamento',p)}));
-  const descr=findAll('DettaglioLinee').map(l=>({descrizione:txt('Descrizione',l),quantita:txt('Quantita',l),um:txt('UnitaMisura',l),prezzo:num(txt('PrezzoTotale',l))}));
+  const descr=findAll('DettaglioLinee').map(l=>({descrizione:txt('Descrizione',l),quantita:txt('Quantita',l),um:txt('UnitaMisura',l),prezzo:num(txt('PrezzoTotale',l)),
+    prezzoUnitario:txt('PrezzoUnitario',l),aliquota:txt('AliquotaIVA',l),natura:txt('Natura',l)}));
   const collegate=findAll('DatiFattureCollegate').map(x=>({numero:txt('IdDocumento',x),data:txt('Data',x)})).filter(x=>x.numero);
   const mia=feMiaPiva(),cedD=(cedPiva||'').replace(/\D/g,'');
   const attiva=cedD===mia;
@@ -7087,6 +7089,7 @@ function feDettaglio(id){
     ${(f.pagamenti&&f.pagamenti.length)?`<div class="section-label">Scadenze di pagamento (dalla fattura)</div><table><tbody>${f.pagamenti.map(p=>`<tr><td>${p.scadenza?dmy(p.scadenza):'—'}</td><td class="sub">${esc(FE_MP[p.modalita]||p.modalita||'')}</td><td class="num">€ ${eur(p.importo)}</td></tr>`).join('')}</tbody></table>`:''}
     ${(()=>{const pays=fePagamenti(f);if(!pays.length)return '';return `<div class="section-label">Pagamenti riconciliati</div><div class="sub" style="margin:-4px 0 6px">Tocca un collegamento per aprire la sezione corrispondente.</div><table><tbody>${pays.map(p=>{let cell;if(p.isCard){const eid=String(p.movId).slice(6);const m=cartaMovBanca(eid);cell=`Carta di credito · <span class="golink" onclick="closeModal();goHighlight('cartaCredito','carta-${eid}')">vedi spesa ↗</span>`+(m?` · <span class="golink" onclick="closeModal();goHighlight('banca','mov-${m.id}')">addebito in banca ↗</span>`:'');}else{cell=`Banca · <span class="golink" onclick="closeModal();goHighlight('banca','mov-${p.movId}')">vedi movimento ↗</span>`;}return `<tr><td>${p.data?dmy(p.data):'—'}</td><td class="sub">${cell}</td><td class="num">€ ${eur(p.imp)}</td></tr>`;}).join('')}${num(f.ritenuta||0)>0.005?`<tr><td colspan="2" style="text-align:right">Ritenuta d'acconto (versata con F24)</td><td class="num">€ ${eur(num(f.ritenuta))}</td></tr>`:''}${(f.alloc&&f.alloc.length)?`<tr><td colspan="2" style="text-align:right"><b>Residuo</b></td><td class="num"><b>€ ${eur(feResiduo(f))}</b></td></tr>`:''}</tbody></table>`;})()}
     ${feStato(f)==='parziale'?`<button class="btn sm" style="margin-top:8px" onclick="feChiudiScarto('${f.id}')">Chiudi con scarto: ${(f.tipo==='passiva')?'abbuono attivo (guadagno)':'abbuono passivo (perdita)'} di € ${eur(feResiduo(f))}</button>${f.tipo==='passiva'?`<button class="btn sm" style="margin-top:8px;margin-left:6px" onclick="feChiudiRitenuta('${f.id}')">Chiudi come ritenuta d'acconto di € ${eur(feResiduo(f))}</button>`:''}`:''}${num(f.ritenuta||0)>0.005?`<button class="btn sm" style="margin-top:8px;opacity:.8" onclick="feAnnullaRitenuta('${f.id}')">Annulla ritenuta d'acconto</button>`:''}
+    ${(f.tipo==='attiva'&&feFPRnum(f,String(yearOf(f.data||today())).slice(-2)))?(()=>{const g=feDocRegistrato(f);return g?`<div class="sub" style="margin-top:10px">Nel gestionale: <span class="golink" onclick="closeModal();goHighlight('fatture','')">${esc(fattLabel(g))}</span></div>`:`<button class="btn sm" style="margin-top:10px" onclick="feRegistraInterna('${f.id}')">${svg(IC.plus,1.9)} Registra nel gestionale come ${feIsNC(f)?'nota di credito':'fattura'} ${feFPRnum(f,String(yearOf(f.data)).slice(-2))}/${yearOf(f.data)}</button>`;})():''}
     <div class="sub" style="margin-top:10px">File: ${esc(f.fileName||'—')}</div>`;
   openModal('Fattura '+esc(f.numero||''),body,()=>true,{wide:true,submitLabel:'Chiudi'});
 }
@@ -7820,6 +7823,55 @@ function fatturaNumHint(){
   if(nr.length)h+=`<div>Emesse su Aruba e non ancora registrate qui: ${nr.map(x=>x.n+(feIsNC(x.e)?' (nota di credito)':'')).join(', ')}</div>`;
   el.innerHTML=h;
 }
+/* ---- Registrare nel gestionale un documento già emesso su Aruba (FPR n/aa) ----
+   Apre il modulo già compilato con numero, data, cliente, righe, IVA e pagamento della fattura elettronica:
+   si controlla e si salva. Se il cliente non è in anagrafica lo aggiunge (nome e P.IVA), dopo conferma. */
+function pivaNorm(s){return String(s||'').toUpperCase().replace(/\s/g,'').replace(/^IT(?=\d{11}$)/,'');}
+function clienteDaFE(fe){const p=pivaNorm(fe&&fe.contropartePiva);
+  let c=p?S.clienti.find(x=>!x.isAzienda&&(pivaNorm(x.partitaIva)===p||pivaNorm(x.codiceFiscale)===p)):null;
+  if(!c){const n=bNorm((fe&&fe.controparteNome)||'');c=n?S.clienti.find(x=>!x.isAzienda&&bNorm(x.ragioneSociale||'')===n):null;}
+  return c||null;}
+const FE_UM_ESTESA={QUI:'Quintali',QL:'Quintali',QLI:'Quintali',Q:'Quintali',TO:'Tonnellate',TN:'Tonnellate',TON:'Tonnellate',T:'Tonnellate',KG:'Kg',VG:'A Viaggio',VIAGGI:'A Viaggio',VIAGGIO:'A Viaggio',
+  HH:'Ore',H:'Ore',ORE:'Ore',GG:'Giorni',MC:'Metri cubi',M3:'Metri cubi',MQ:'Metri quadri',M2:'Metri quadri',ML:'Metri lineari',NR:'Numero',N:'Numero',NUM:'Numero',PZ:'Pezzi',UNO:'',AC:''};
+function feUmEstesa(um){const k=String(um||'').toUpperCase().replace(/[^A-Z0-9]/g,'');const v=(k in FE_UM_ESTESA)?FE_UM_ESTESA[k]:String(um||'').trim();
+  const u=(S.unitaMisura||[]).map(x=>typeof x==='string'?x:(x&&x.nome)).find(n=>n&&v&&n.toLowerCase()===v.toLowerCase());return u||v;}
+const FE_MP_NOME={MP01:'Contanti',MP02:'Assegno',MP03:'Assegno circolare',MP05:'Bonifico',MP08:'Carta',MP12:'RIBA',MP19:'SEPA'};
+function feDocRegistrato(fe){const yy=String(yearOf(fe.data||today())).slice(-2);const n=feFPRnum(fe,yy);if(!n)return null;
+  return S.fatture.find(f=>+f.numero===n&&String(f.anno)===String(yearOf(fe.data||today())))||null;}
+function feRegistraInterna(feId){
+  const fe=S.fattureEl.find(x=>x.id===feId);if(!fe||fe.tipo!=='attiva')return;
+  const anno=yearOf(fe.data||today());const n=feFPRnum(fe,String(anno).slice(-2));
+  if(!n){toast('Si possono registrare solo i documenti numerati FPR n/aa');return;}
+  const gia=feDocRegistrato(fe);if(gia){toast(`Già registrata nel gestionale: ${fattLabel(gia)}`);return;}
+  const cli=clienteDaFE(fe);
+  if(!cli){
+    confirmDialog(`${fe.controparteNome||'Il cliente'} non è in anagrafica`,`Lo aggiungo ai clienti con nome e P.IVA della fattura elettronica (indirizzo e altri dati li completi dopo nella scheda cliente)?`,()=>{
+      const p=String(fe.contropartePiva||'').trim();
+      const c={id:uid(),ragioneSociale:fe.controparteNome||'Cliente',partitaIva:/^\d{11}$/.test(pivaNorm(p))?pivaNorm(p):'',codiceFiscale:/^\d{11}$/.test(pivaNorm(p))?'':p,indirizzo:'',cap:'',citta:'',provincia:'',email:'',pec:'',sdi:''};
+      S.clienti.push(c);logAction('Cliente aggiunto da fattura elettronica',c.ragioneSociale);persist();feRegistraInterna(feId);
+    });return;}
+  const isNC=feIsNC(fe);
+  const ali=fe.aliquote||[];const aliUnica=ali.length===1?ali[0]:null;let ivaIncerta=ali.length>1;
+  const righe=(fe.righe||[]).map(r=>{
+    const q=num(r.quantita)||1,tot=num(r.prezzo);
+    const pu=(r.prezzoUnitario!==undefined&&r.prezzoUnitario!=='')?num(r.prezzoUnitario):Math.round(tot/q*1e6)/1e6;
+    let iva,nat;if(r.aliquota!==undefined&&r.aliquota!==''){iva=num(r.aliquota);nat=r.natura||'';ivaIncerta=false;}else{const a=aliUnica||ali[0]||{aliquota:22};iva=num(a.aliquota);nat=a.natura||'';}
+    return {descrizione:String(r.descrizione||'').replace(/ {3,}/g,'\n').trim(),um:feUmEstesa(r.um),quantita:q,prezzoUnitario:pu,aliquotaIva:iva,natura:iva===0?nat:'',descManuale:true};
+  });
+  const tutteSemplici=righe.every(r=>r.quantita===1&&!r.um);
+  const pg=(fe.pagamenti||[])[0]||{};
+  const mpNome=FE_MP_NOME[pg.modalita]||'';const mps=(S.modalitaPagamento||[]).filter(m=>m.nome);
+  const mp=mpNome?(mps.find(m=>m.nome.toLowerCase()===mpNome.toLowerCase())||mps.find(m=>m.nome.toLowerCase().includes(mpNome.toLowerCase()))):null;
+  const dup={data:fe.data||today(),clienteId:cli.id,righe,libera:tutteSemplici,modalitaPagamento:mp?mp.nome:mpNome,scadenza:isNC?'':(pg.scadenza||''),note:'',__numero:n,__daFE:fe.id,__ivaIncerta:ivaIncerta};
+  if(isNC){dup.tipoDoc='NC';
+    // fattura stornata: quella compensata con questa nota, o indicata nell'XML / nel testo
+    let feInv=null;const c0=(fe.compensa||[]).map(c=>S.fattureEl.find(x=>x.id===c.feId)).find(x=>x&&!feIsNC(x));
+    feInv=c0||(fe.collegate||[]).map(c=>S.fattureEl.find(x=>x.tipo==='attiva'&&feNumNorm(x.numero)===feNumNorm(c.numero))).find(Boolean)||feNCTarget(fe);
+    const inv=feInv?feDocRegistrato(feInv):null;if(inv&&!fattIsNC(inv)&&inv.clienteId===cli.id)dup.rifFatturaId=inv.id;}
+  closeModal();
+  openFatturaForm(null,dup);
+}
+
 /* Nuova nota di credito: vuota oppure a storno di una fattura (stesso cliente, righe copiate) */
 function nuovaNotaCredito(fatturaId){
   const f=fatturaId?S.fatture.find(x=>x.id===fatturaId&&!fattIsNC(x)):null;
@@ -7859,6 +7911,8 @@ function renderFatture(c){
       ${annoSelect('fatture',S.fatture)}
       <select onchange="filtri.fatture.stato=this.value;render()"><option value="">Tutti gli stati</option><option value="dainc" ${f.stato==='dainc'?'selected':''}>Da incassare</option><option value="scadute" ${f.stato==='scadute'?'selected':''}>Scadute</option><option value="dascad" ${f.stato==='dascad'?'selected':''}>Da incassare con scadenza futura</option><option value="incassate" ${f.stato==='incassate'?'selected':''}>Incassate</option><option value="nc" ${f.stato==='nc'?'selected':''}>Solo note di credito</option></select>
     </div>
+    ${(()=>{const y=new Date().getFullYear();const nr=fattFEnonRegistrate(y);if(!nr.length)return '';
+      return `<div class="note" style="margin-bottom:12px;align-items:center">${svg(IC.invoice)}<div style="flex:1">Emessi su Aruba e non ancora registrati qui: ${nr.map(x=>`<b>${esc(x.e.numero)}</b> ${feIsNC(x.e)?'(nota di credito) ':''}${esc(x.e.controparteNome||'')} € ${eur(x.e.totale)} <button class="btn sm" style="margin:2px 8px 2px 4px" onclick="feRegistraInterna('${x.e.id}')">Registra</button>`).join(' ')}</div></div>`;})()}
     <div class="card">
       ${S.fatture.length===0
         ? emptyState('invoice','Nessuna fattura','Crea una fattura da uno o più DDT, oppure senza DDT (contratto / causale libera).',`<button class="btn primary" onclick="openFatturaForm()">${svg(IC.plus)} Nuova fattura</button>`)
@@ -7961,8 +8015,10 @@ function fatturaAddLine(r){
 }
 /* Struttura righe: con DDT o contratto → Descrizione/U.M./Q.tà/Prezzo/IVA
    senza riferimenti → solo Descrizione/Importo/IVA (fattura libera) */
+let fattKeepFull=false;
 function fatturaHasRif(){
   if(fattNcMode)return fattNcFull;
+  if(fattKeepFull)return true;
   const ddt=document.querySelectorAll('.f-ddt:checked').length>0;
   const contr=(fatturaContratti&&fatturaContratti.length>0)||!!(document.getElementById('f-contratto')||{}).value;
   return ddt||contr||!!fattRaMode;
@@ -8096,12 +8152,15 @@ function openFatturaForm(id,dup){
   fattRaMode=fattRaLink||(isEdit&&f.raId)||null; // fattura di un contratto R.A. con anticipo: righe con U.M. e quantità
   const isNC=fattIsNC(f);fattNcMode=isNC;
   {const r=isNC?fattNCRif(f):null;fattNcFull=isNC&&(f.libera===false||(!!r&&!r.libera&&f.libera!==true));}
+  fattKeepFull=!isNC&&f.libera===false; // fattura con quantità e U.M. anche senza DDT/contratto (es. registrata da Aruba): non azzerarle
+  const daFE=f.__daFE?S.fattureEl.find(x=>x.id===f.__daFE):null;
   const nn=isEdit?{numero:f.numero,anno:f.anno}:(f.__numero?{numero:f.__numero,anno:yearOf(f.data||today())}:fattNextNumber(yearOf(f.data||today())));
   const clienteOpts=`<option value="">— seleziona —</option>`+S.clienti.map(c=>`<option value="${c.id}" ${f.clienteId===c.id?'selected':''}>${esc(c.ragioneSociale)}</option>`).join('');
   const matOpts=`<option value="">+ aggiungi da materiale…</option>`+S.materiali.map(m=>`<option value="${m.id}">${esc(m.descrizione)}</option>`).join('');
-  const pagOpts=(isNC?`<option value="">— non indicata —</option>`:'')+S.modalitaPagamento.map(p=>`<option ${f.modalitaPagamento===p.nome?'selected':''}>${esc(p.nome)}</option>`).join('');
+  const pagOpts=(isNC?`<option value="">— non indicata —</option>`:'')+((f.modalitaPagamento&&!S.modalitaPagamento.some(p=>p.nome===f.modalitaPagamento))?`<option selected>${esc(f.modalitaPagamento)}</option>`:'')+S.modalitaPagamento.map(p=>`<option ${f.modalitaPagamento===p.nome?'selected':''}>${esc(p.nome)}</option>`).join('');
   const righe=(f.righe&&f.righe.length?f.righe:[]).map(r=>{const rr=fatturaRigaCanone(r,f)?{...r,um:''}:r;return fatturaLineRow(rr.descManuale?rr:{...rr,descrizione:fatturaRigaDesc(rr,f)});}).join('');
   const body=`
+    ${daFE?`<div class="note" style="border-color:var(--accent)">${svg(IC.invoice)}<div><b>Dati presi dalla ${isNC?'nota di credito':'fattura'} elettronica ${esc(daFE.numero)}</b> del ${dmy(daFE.data)} (Aruba), totale € ${eur(daFE.totale)}. Controlla e salva.${f.__ivaIncerta?' <b>Attenzione:</b> la fattura elettronica ha più aliquote IVA, verifica l&rsquo;IVA di ogni riga.':''}</div></div>`:''}
     ${isNC
       ? `<div class="note">${svg(IC.invoice)}<div><b>Nota di credito</b>: stessa numerazione delle fatture (su Aruba esce come FPR n./aa, tipo documento TD04). Scegli la fattura da stornare e le sue righe vengono copiate: lasciale tutte per uno <b>storno totale</b>, oppure togli righe o cambia importi per uno <b>storno parziale</b>. Se la fattura non è ancora incassata, la nota di credito ne riduce l&rsquo;importo da incassare; se è già incassata, la nota resta come rimborso da fare al cliente.</div></div>`
       : `<div class="note">${svg(IC.invoice)}<div>Fattura <b>da DDT</b> (spunta i documenti), <b>da contratto</b> (fornitura, nolo o affitto) oppure <b>libera</b>: senza riferimenti bastano descrizione, importo e IVA — utile ad esempio per vendere un mezzo.</div></div>`}
@@ -8367,10 +8426,12 @@ function collectFatturaLines(){
   }).filter(r=>r.descrizione||r.quantita);
 }
 function fatturaTotals(righe){
-  let imponibile=0;const per={};
-  righe.forEach(r=>{const imp=num(r.quantita)*num(r.prezzoUnitario);imponibile+=imp;const a=num(r.aliquotaIva);per[a]=(per[a]||0)+imp;});
-  let imposta=0;const riepilogo=Object.entries(per).map(([a,imp])=>{const iva=imp*num(a)/100;imposta+=iva;return{aliquota:num(a),imponibile:imp,imposta:iva};});
-  return{imponibile,imposta,totale:imponibile+imposta,riepilogo};
+  // arrotondamenti come nella fattura elettronica: importo di riga, imponibile e imposta per aliquota al centesimo
+  const per={};
+  righe.forEach(r=>{const imp=round2(num(r.quantita)*num(r.prezzoUnitario));const a=num(r.aliquotaIva);per[a]=round2((per[a]||0)+imp);});
+  let imponibile=0,imposta=0;const riepilogo=Object.entries(per).map(([a,imp])=>{const iva=round2(imp*num(a)/100);imponibile+=imp;imposta+=iva;return{aliquota:num(a),imponibile:imp,imposta:iva};});
+  imponibile=round2(imponibile);imposta=round2(imposta);
+  return{imponibile,imposta,totale:round2(imponibile+imposta),riepilogo};
 }
 function fatturaCalc(){
   const t=fatturaTotals(collectFatturaLines());const box=document.getElementById('f-tot');if(!box)return;
@@ -8391,7 +8452,7 @@ function saveFattura(id,anno){
      const fe=feAttivaFPR(nNum,nAnno);
      if(fe){
        if(feIsNC(fe)!==isNC){toast(`Su Aruba la ${fe.numero} è ${feIsNC(fe)?'una nota di credito':'una fattura'}: per questo documento usa un altro numero`);return false;}
-       const cli=clienteById(clienteId);const pc=String((cli&&cli.partitaIva)||'').replace(/\s/g,''),pf=String(fe.contropartePiva||'').replace(/\s/g,'');
+       const cli=clienteById(clienteId);const pc=pivaNorm(cli&&cli.partitaIva),pf=pivaNorm(fe.contropartePiva);
        if(/^\d{11}$/.test(pc)&&/^\d{11}$/.test(pf)&&pc!==pf){toast(`Su Aruba la ${fe.numero} è intestata a ${fe.controparteNome||'un altro cliente'}: controlla numero e cliente`);return false;}
      }
    }}
@@ -8435,7 +8496,9 @@ function saveFattura(id,anno){
   else S.fatture.push(data);
   commitNumber('fattura',data.anno,data.numero);
   logAction(isNC?(id?'Nota di credito modificata':'Nota di credito creata'):(id?'Fattura modificata':'Fattura creata'),fattLabel(data)+' · '+(clienteName(data.clienteId)||''));
-  persist();render();toast(fattLabel(data)+' salvata');return true;
+  persist();render();
+  {const fe=fatturaFE(data);if(fe&&Math.abs(num(fe.totale)-num(data.totale))>0.01){toast(`${fattLabel(data)} salvata · attenzione: il totale (€ ${eur(data.totale)}) è diverso da Aruba (€ ${eur(fe.totale)})`);return true;}}
+  toast(fattLabel(data)+' salvata');return true;
 }
 
 /* ===================== ANTEPRIMA / STAMPA / PDF / EMAIL ===================== */

@@ -853,6 +853,11 @@ function runSelfTests(){
       return a>=1&&b===0&&fz.totale===36.48&&fz.data==='2026-05-04'&&fz.scadenza==='2026-05-31'&&fz.righe[0].um==='Quintali'&&fz.righePrimaFE.length===1&&fz.ddtIds[0]==='d1';})());
     ok('Documento Aruba eliminato a mano non viene registrato di nuovo', (()=>{const fe=S.fattureEl.find(x=>x.id==='e7');const f=S.fatture.find(x=>x.id==='fz');
       S.fatture=S.fatture.filter(x=>x.id!=='fz');fe.noAutoRegistra=true;const r=fattAllineaFE(true);const ok1=!S.fatture.some(x=>x.numero===7);delete fe.noAutoRegistra;S.fatture.push(f);return ok1&&r.reg===0;})());
+    ok('Cliente non in anagrafica creato dalla fattura elettronica', (()=>{
+      S.fattureEl.push({id:'e8',tipo:'attiva',tipoDoc:'TD01',numero:'FPR 8/26',data:'2026-06-01',controparteNome:'NUOVA DITTA SRL',contropartePiva:'IT09999999999',controparteCF:'09999999999',controparteSede:{indirizzo:'Via Prova, 1',cap:'00100',comune:'Roma',provincia:'RM'},controparteSdi:'ABC1234',
+        totale:122,imponibile:100,imposta:22,aliquote:[{aliquota:22,imponibile:100,imposta:22,natura:''}],righe:[{descrizione:'PROVA',quantita:'1.00',um:'',prezzo:100}],pagamenti:[]});
+      const r=fattAllineaFE(true);const c=S.clienti.find(x=>x.ragioneSociale==='NUOVA DITTA SRL');const f=S.fatture.find(x=>x.numero===8&&String(x.anno)==='2026');
+      return r.cli===1&&!!c&&c.partitaIva==='09999999999'&&c.citta==='Roma'&&c.sdi==='ABC1234'&&!!f&&f.clienteId===c.id;})());
     ok('Compensazione automatica NC/fattura stornata', feStato(S.fattureEl.find(x=>x.id==='e2'))==='saldata'&&feStato(S.fattureEl.find(x=>x.id==='e3'))==='saldata'&&!scadItems().some(r=>r.id==='e2'||r.id==='e3'));
     // validazioni
     ok('P.IVA valida', validaPivaIt('01983311000')===true);
@@ -6883,16 +6888,24 @@ function feParse(xml,fileName){
   const collegate=findAll('DatiFattureCollegate').map(x=>({numero:txt('IdDocumento',x),data:txt('Data',x)})).filter(x=>x.numero);
   const mia=feMiaPiva(),cedD=(cedPiva||'').replace(/\D/g,'');
   const attiva=cedD===mia;
+  // anagrafica della controparte (cliente per le attive): servono per creare il cliente se manca
+  const ctrEl=attiva?cess:cedente;const sedeEl=find('Sede',ctrEl);
+  const controparteCF=txt('CodiceFiscale',ctrEl);
+  const controparteSede=sedeEl?{indirizzo:[txt('Indirizzo',sedeEl),txt('NumeroCivico',sedeEl)].filter(Boolean).join(', '),cap:txt('CAP',sedeEl),comune:txt('Comune',sedeEl),provincia:txt('Provincia',sedeEl),nazione:txt('Nazione',sedeEl)}:null;
+  const dtr=find('DatiTrasmissione');const controparteSdi=attiva?txt('CodiceDestinatario',dtr):'',contropartePec=attiva?txt('PECDestinatario',dtr):'';
   return {id:uid(),chiave:(attiva?'A':'P')+'|'+cedD+'|'+(cessPiva||'').replace(/\D/g,'')+'|'+numero+'|'+data,
     fileName:fileName||'',tipo:attiva?'attiva':'passiva',numero,data,tipoDoc,
     controparteNome:attiva?nomeDi(cess):nomeDi(cedente),contropartePiva:attiva?cessPiva:cedPiva,
+    controparteCF,controparteSede,controparteSdi,contropartePec,
     imponibile:round2(imponibile),imposta:round2(imposta),totale:round2(totDoc||imponibile+imposta),
     aliquote:riep,pagamenti,righe:descr,collegate,pagata:false,dataPag:''};
 }
 async function feImport(input){
   const files=[...input.files];input.value='';
   let added=0,skip=0,err=0;
-  const consuma=(text,fname)=>{const rec=feParse(text,fname);if(!rec){err++;return;}if(S.fattureEl.some(x=>x.chiave===rec.chiave)){skip++;return;}
+  let arr=0;
+  const consuma=(text,fname)=>{const rec=feParse(text,fname);if(!rec){err++;return;}
+    const gia=S.fattureEl.find(x=>x.chiave===rec.chiave);if(gia){skip++;if(feArricchisci(gia,rec))arr++;return;}
     // fattura d'acquisto di dicembre che arriva nell'anno dopo: si annota la ricezione (data dell'import, correggibile) → IVA a gennaio
     if(rec.tipo==='passiva'&&String(rec.data).slice(5,7)==='12'&&today().slice(0,4)>String(rec.data).slice(0,4))rec.ricevuta=today();
     S.fattureEl.push(rec);added++;};
@@ -6919,7 +6932,7 @@ async function feImport(input){
   const comp=feAutoCompensa(true);
   const al=fattAllineaFE(true);
   persist();render();
-  toast(`Importate ${added} fatture`+(skip?` · ${skip} già presenti/ignorate`:'')+(err?` · ${err} non lette`:'')+(comp?` · ${comp} ${comp===1?'nota di credito compensata':'note di credito compensate'} in automatico`:''));
+  toast(`Importate ${added} fatture`+(skip?` · ${skip} già presenti/ignorate`:'')+(arr?` · ${arr} già presenti completate con dati mancanti`:'')+(al.reg?` · ${al.reg} ${al.reg===1?'registrata':'registrate'} nel gestionale`:'')+(al.cli?` · ${al.cli} ${al.cli===1?'nuovo cliente creato':'nuovi clienti creati'}`:'')+(err?` · ${err} non lette`:'')+(comp?` · ${comp} ${comp===1?'nota di credito compensata':'note di credito compensate'} in automatico`:''));
 }
 function feFiltra(){
   let rows=[...S.fattureEl];
@@ -7852,19 +7865,38 @@ function feRegistraInterna(feId){
   const anno=yearOf(fe.data||today());const n=feFPRnum(fe,String(anno).slice(-2));
   if(!n){toast('Si possono registrare solo i documenti numerati FPR n/aa');return;}
   const gia=feDocRegistrato(fe);if(gia){toast(`Già registrata nel gestionale: ${fattLabel(gia)}`);return;}
-  const cli=clienteDaFE(fe);
-  if(!cli){
-    confirmDialog(`${fe.controparteNome||'Il cliente'} non è in anagrafica`,`Lo aggiungo ai clienti con nome e P.IVA della fattura elettronica (indirizzo e altri dati li completi dopo nella scheda cliente)?`,()=>{
-      const p=String(fe.contropartePiva||'').trim();
-      const c={id:uid(),ragioneSociale:fe.controparteNome||'Cliente',partitaIva:/^\d{11}$/.test(pivaNorm(p))?pivaNorm(p):'',codiceFiscale:/^\d{11}$/.test(pivaNorm(p))?'':p,indirizzo:'',cap:'',citta:'',provincia:'',email:'',pec:'',sdi:''};
-      S.clienti.push(c);logAction('Cliente aggiunto da fattura elettronica',c.ragioneSociale);
-      // con il cliente in anagrafica il documento si registra subito (la fattura elettronica prevale)
-      const r=fattAllineaFE(true);persist();render();
-      if(feDocRegistrato(fe))toast(`${c.ragioneSociale} aggiunto ai clienti · ${fattLabel(feDocRegistrato(fe))} registrata da Aruba`);else feRegistraInterna(feId);
-    });return;}
+  let cli=clienteDaFE(fe);
+  if(!cli){cli=clienteCreaDaFE(fe);persist();toast(`${cli.ragioneSociale} non era in anagrafica: aggiunto ai clienti`);} // cliente mancante: creato in automatico
   const dup=feDupInterna(fe,cli);
   closeModal();
   openFatturaForm(null,dup);
+}
+/* completa una fattura elettronica già importata con i dati che le versioni precedenti dell'import non salvavano */
+function feArricchisci(old,rec){
+  let ch=false;
+  ['controparteCF','controparteSede','controparteSdi','contropartePec'].forEach(k=>{if((old[k]===undefined||old[k]===null||old[k]==='')&&rec[k]){old[k]=rec[k];ch=true;}});
+  if(!(old.collegate&&old.collegate.length)&&rec.collegate&&rec.collegate.length){old.collegate=rec.collegate;ch=true;}
+  if((old.righe||[]).length===(rec.righe||[]).length)(old.righe||[]).forEach((r,i)=>{const n=rec.righe[i];['prezzoUnitario','aliquota','natura'].forEach(k=>{if(r[k]===undefined&&n[k]!==undefined){r[k]=n[k];ch=true;}});});
+  if(ch&&old.tipo==='attiva'){const c=clienteDaFE(old);if(c)clienteCompletaDaFE(c,old);}
+  return ch;
+}
+/* nuovo cliente dai dati della fattura elettronica (cliente non in anagrafica) */
+function clienteCreaDaFE(fe){
+  const id=pivaNorm(fe.contropartePiva);const piva=/^\d{11}$/.test(id)?id:'';
+  const c={id:uid(),ragioneSociale:fe.controparteNome||'Cliente',partitaIva:piva,codiceFiscale:fe.controparteCF||(piva?'':String(fe.contropartePiva||'')),
+    indirizzo:'',cap:'',citta:'',provincia:'',email:'',pec:'',sdi:'',creatoDaFE:today()};
+  clienteCompletaDaFE(c,fe);
+  S.clienti.push(c);logAction('Cliente creato da fattura elettronica',c.ragioneSociale+(fe.numero?' ← '+fe.numero:''));
+  return c;
+}
+/* riempie solo i campi vuoti del cliente con i dati della fattura elettronica */
+function clienteCompletaDaFE(c,fe){
+  const sd=fe.controparteSede||{};let ch=false;
+  const set=(k,v)=>{if(v&&!String(c[k]||'').trim()){c[k]=v;ch=true;}};
+  set('indirizzo',sd.indirizzo);set('cap',sd.cap);set('citta',sd.comune);set('provincia',sd.provincia);
+  set('codiceFiscale',fe.controparteCF);set('pec',fe.contropartePec);
+  if(fe.controparteSdi&&fe.controparteSdi!=='0000000')set('sdi',fe.controparteSdi);
+  return ch;
 }
 /* righe del gestionale ricavate da quelle della fattura elettronica */
 function feRigheInterne(fe){
@@ -7902,8 +7934,8 @@ function feDupInterna(fe,cli){
       se il cliente è in anagrafica; gli altri restano nell'avviso in Fatture. */
 function fattFirmaRighe(righe){return (righe||[]).map(r=>[String(r.descrizione||'').replace(/\s+/g,' ').trim(),String(r.um||'').trim().toLowerCase(),Math.round(num(r.quantita)*1000),Math.round(num(r.prezzoUnitario)*10000),num(r.aliquotaIva),num(r.aliquotaIva)===0?(r.natura||''):''].join('|')).join('§');}
 function fattAllineaFE(noPersist){
-  if(sbBooting||!Array.isArray(S.fatture)||!Array.isArray(S.fattureEl))return {all:0,reg:0};
-  let all=0,reg=0;
+  if(sbBooting||!Array.isArray(S.fatture)||!Array.isArray(S.fattureEl))return {all:0,reg:0,cli:0};
+  let all=0,reg=0,cliNuovi=0;
   S.fatture.forEach(f=>{
     const fe=fatturaFE(f);if(!fe||feIsNC(fe)!==fattIsNC(f))return;
     const {righe,ivaIncerta}=feRigheInterne(fe);if(!righe.length||ivaIncerta)return;
@@ -7927,7 +7959,9 @@ function fattAllineaFE(noPersist){
   // documenti Aruba non ancora registrati
   const anni=[...new Set(S.fatture.map(f=>String(f.anno)))];
   anni.forEach(y=>{fattFEnonRegistrate(y).forEach(x=>{
-    const fe=x.e;if(fe.noAutoRegistra)return;const cli=clienteDaFE(fe);if(!cli)return;
+    const fe=x.e;if(fe.noAutoRegistra)return;
+    const {ivaIncerta:ivaInc}=feRigheInterne(fe);if(ivaInc)return;
+    let cli=clienteDaFE(fe);if(!cli){cli=clienteCreaDaFE(fe);cliNuovi++;} // cliente mancante: creato in automatico
     const {ivaIncerta}=feRigheInterne(fe);if(ivaIncerta)return;
     const d=feDupInterna(fe,cli);
     const t={imponibile:round2(num(fe.imponibile)),imposta:round2(num(fe.imposta)),totale:round2(num(fe.totale))};
@@ -7941,7 +7975,7 @@ function fattAllineaFE(noPersist){
   });});
   if((all||reg)&&!noPersist)persist();
   if(all||reg)fattureSyncIncassi();
-  return {all,reg};
+  return {all,reg,cli:cliNuovi};
 }
 
 /* Nuova nota di credito: vuota oppure a storno di una fattura (stesso cliente, righe copiate) */
@@ -7961,7 +7995,7 @@ function nuovaNotaCredito(fatturaId){
 /* ===================== FATTURE ===================== */
 function renderFatture(c){
   feAutoCompensa();
-  {const r=fattAllineaFE();if(r.all||r.reg)setTimeout(()=>toast([r.all?`${r.all} ${r.all===1?'documento allineato':'documenti allineati'} alla fattura elettronica`:'',r.reg?`${r.reg} ${r.reg===1?'documento registrato':'documenti registrati'} da Aruba`:''].filter(Boolean).join(' · ')),300);}
+  {const r=fattAllineaFE();if(r.all||r.reg)setTimeout(()=>toast([r.all?`${r.all} ${r.all===1?'documento allineato':'documenti allineati'} alla fattura elettronica`:'',r.reg?`${r.reg} ${r.reg===1?'documento registrato':'documenti registrati'} da Aruba`:'',r.cli?`${r.cli} ${r.cli===1?'nuovo cliente creato':'nuovi clienti creati'}`:''].filter(Boolean).join(' · ')),300);}
   fattureSyncIncassi();
   setActions(`<button class="btn" onclick="stampaRegistroFatture()">${svg(IC.print)} Registro</button>
     <button class="btn" onclick="nuovaNotaCredito()">${svg(IC.plus)} Nota di credito</button>

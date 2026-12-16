@@ -843,6 +843,8 @@ function runSelfTests(){
     feAutoCompensa(true);
     ok('Fattura chiusa con NC elettronica = stornata, non incassata', (()=>{const fy=S.fatture.find(f=>f.id==='fy');return fy.incassata&&fattStornata(fy)&&fattIncassatoNetto(fy)===0;})());
     ok('Numero proposto dopo l’ultima FPR emessa su Aruba', fattNextNumber(2026).numero===Math.max(nextNumber('fattura',2026).numero,10)&&!!feAttivaFPR(5,2026)&&feIsNC(feAttivaFPR(5,2026)));
+    ok('Vista per materiale: una riga per materiale e TRASPORTO, U.M. dei DDT', (()=>{const g=raggruppaRighe([{descrizione:'Sabbia  (DDT 28/2026)',um:'Tonnellate',quantita:25.22,prezzoUnitario:12,aliquotaIva:22},{descrizione:'Trasporto merce (DDT 28/2026) — a corpo',um:'A Viaggio',quantita:1,prezzoUnitario:270,aliquotaIva:22},{descrizione:'Sabbia  (DDT 29/2026)',um:'Tonnellate',quantita:24.34,prezzoUnitario:12,aliquotaIva:22},{descrizione:'Trasporto merce (DDT 29/2026) — a corpo',um:'A Viaggio',quantita:1,prezzoUnitario:270,aliquotaIva:22}]);
+      return g.length===2&&g[0].descrizione==='SABBIA'&&g[0].um==='Tonnellate'&&g[0].quantita===49.56&&g[1].descrizione==='TRASPORTO'&&g[1].quantita===2;})());
     ok('Compensazione automatica NC/fattura stornata', feStato(S.fattureEl.find(x=>x.id==='e2'))==='saldata'&&feStato(S.fattureEl.find(x=>x.id==='e3'))==='saldata'&&!scadItems().some(r=>r.id==='e2'||r.id==='e3'));
     // validazioni
     ok('P.IVA valida', validaPivaIt('01983311000')===true);
@@ -8422,7 +8424,7 @@ function saveFattura(id,anno){
   };
   if(isNC){data.tipoDoc='NC';data.rifFatturaId=ncRif?ncRif.id:'';data.rifFatturaTxt=ncRif?`${ncRif.numero}/${ncRif.anno} del ${dmy(ncRif.data)}`:'';}
   // in modifica restano lo stato di incasso/rimborso e, se il numero non cambia, il collegamento alla fattura elettronica
-  if(old){['incassata','dataIncasso','incassoManuale','incassoAuto'].forEach(k=>{if(old[k]!==undefined)data[k]=old[k];});
+  if(old){['incassata','dataIncasso','incassoManuale','incassoAuto','vistaStampa'].forEach(k=>{if(old[k]!==undefined)data[k]=old[k];});
     if(old.feId&&+old.numero===+data.numero&&String(old.anno)===String(data.anno))data.feId=old.feId;}
   ddtIds.forEach(did=>{const d=S.ddt.find(x=>x.id===did);if(d)d.fatturato=true;});
   // fattura alla firma di un contratto R.A. con anticipo: resta collegata al contratto
@@ -8460,9 +8462,16 @@ function openPreview(ctx,html){
   document.getElementById('doc-canvas').innerHTML=html;
   document.getElementById('doc-preview').classList.add('open');
   const rg=document.getElementById('btn-raggruppa');
-  if(rg){ if(ctx.type==='fattura'){rg.style.display='';rg.textContent=fattRaggruppa?'Vista dettagliata':'Raggruppa descrizioni';} else rg.style.display='none'; }
+  if(rg){ const fd=ctx.type==='fattura'?S.fatture.find(x=>x.id===ctx.id):null;
+    if(fd&&(fd.ddtIds||[]).length){rg.style.display='';rg.textContent=fattVistaMateriale(fd)?'Una riga per DDT':'Una riga per materiale';rg.title='Scegli come stampare le righe di questa fattura (la scelta resta salvata)';}
+    else rg.style.display='none'; }
 }
-function fattToggleRaggruppa(){ if(!docCtx||docCtx.type!=='fattura')return; fattRaggruppa=!fattRaggruppa; printFattura(docCtx.id); }
+/* Vista di stampa delle fatture da DDT, scelta fattura per fattura e ricordata:
+   - dettaglio (predefinita): una riga per ogni DDT;
+   - per materiale: una riga per materiale e una per il trasporto, come sulla fattura elettronica. */
+function fattVistaMateriale(f){return !!f&&f.vistaStampa==='materiale';}
+function fattToggleRaggruppa(){ if(!docCtx||docCtx.type!=='fattura')return; const f=S.fatture.find(x=>x.id===docCtx.id);if(!f)return;
+  if(fattVistaMateriale(f))delete f.vistaStampa;else f.vistaStampa='materiale';persist();printFattura(f.id); }
 function closePreview(){document.getElementById('doc-preview').classList.remove('open');docCtx=null;}
 function printDoc(){document.body.classList.add('previewing');window.print();setTimeout(()=>document.body.classList.remove('previewing'),500);}
 window.addEventListener('afterprint',()=>document.body.classList.remove('previewing'));
@@ -8795,16 +8804,19 @@ function ddtDeleteSelezionati(){
     ddtSel.clear();persist();render();toast(daElim.length+' DDT eliminati'+(bloccati?`, ${bloccati} saltati`:''));
   });
 }
-let fattRaggruppa=false;
 function raggruppaRighe(righe){
+  // una riga per materiale (e una per il trasporto) come sulla fattura elettronica: i numeri dei DDT
+  // restano nel riquadro Riferimenti; l'unità di misura è quella dei DDT, senza conversioni
   const groups=[];const map={};
   (righe||[]).forEach(r=>{
-    const refs=[];const base=String(r.descrizione||'').replace(/\s*\(DDT\s+([^)]*)\)\s*/gi,(m,p1)=>{refs.push(p1.trim());return ' ';}).replace(/\s{2,}/g,' ').trim();
+    const desc=String(r.descrizione||'');const daDDT=/\(DDT\s+[^)]*\)/i.test(desc);
+    let base=desc.replace(/\s*\(DDT\s+[^)]*\)\s*/gi,' ').replace(/\s{2,}/g,' ').trim();
+    if(daDDT){if(/^trasporto/i.test(base))base='Trasporto';base=base.toUpperCase();}
     const key=[base,r.um||'',num(r.prezzoUnitario),num(r.aliquotaIva),r.natura||''].join('|');
-    if(!map[key]){map[key]={base,um:r.um||'',prezzoUnitario:num(r.prezzoUnitario),aliquotaIva:num(r.aliquotaIva),natura:r.natura||'',quantita:0,refs:[]};groups.push(map[key]);}
-    const g=map[key];g.quantita+=num(r.quantita);refs.forEach(x=>{if(x&&!g.refs.includes(x))g.refs.push(x);});
+    if(!map[key]){map[key]={...r,descrizione:base,um:r.um||'',prezzoUnitario:num(r.prezzoUnitario),aliquotaIva:num(r.aliquotaIva),natura:r.natura||'',quantita:0};groups.push(map[key]);}
+    map[key].quantita+=num(r.quantita);
   });
-  return groups.map(g=>({descrizione:g.base+(g.refs.length?` (DDT ${g.refs.join(', ')})`:''),um:g.um,quantita:round2(g.quantita),prezzoUnitario:g.prezzoUnitario,aliquotaIva:g.aliquotaIva,natura:g.natura}));
+  return groups.map(g=>({...g,quantita:Math.round(g.quantita*1000)/1000}));
 }
 function fatturaRigaContratto(r,f){
   if(r&&r.canoneContrattoId){const c=S.contratti.find(x=>x.id===r.canoneContrattoId);if(c)return c;}
@@ -8836,7 +8848,7 @@ function printFattura(id){
   const ddtRef=rifParts.join(' · ');
   // affitto/nolo: niente unità di misura, come sulla fattura elettronica
   const righeBase=f.righe.map(r=>{const c=fatturaRigaCanone(r,f);return {...r,descrizione:fatturaRigaDesc(r,f),um:c?'':(r.um||''),__c:c?c.id:''};});
-  const righeView=fattRaggruppa?raggruppaRighe(righeBase):righeBase;
+  const righeView=fattVistaMateriale(f)?raggruppaRighe(righeBase):righeBase;
   const conUM=!f.libera&&righeView.some(r=>String(r.um||'').trim()); // colonna U.M. solo se serve
   const q2=v=>num(v).toLocaleString('it-IT',{minimumFractionDigits:2,maximumFractionDigits:3});
   const rows=righeView.map(r=>{const imp=num(r.quantita)*num(r.prezzoUnitario);return f.libera?`<tr>

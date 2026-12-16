@@ -734,7 +734,7 @@ const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const esc=s=>(s==null?'':String(s)).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const num=v=>{const n=parseFloat(String(v).replace(',','.'));return isNaN(n)?0:n;};
 const round2=v=>Math.round(v*100)/100;
-const eur=v=>num(v).toLocaleString('it-IT',{minimumFractionDigits:2,maximumFractionDigits:2});
+const eur=v=>num(v).toLocaleString('it-IT',{minimumFractionDigits:2,maximumFractionDigits:2,useGrouping:'always'}); // punto delle migliaia anche sotto 10.000 (es. 1.212,28), come sulle fatture elettroniche
 const qty=v=>num(v).toLocaleString('it-IT',{minimumFractionDigits:0,maximumFractionDigits:3});
 const today=()=>new Date().toISOString().slice(0,10);
 const nowLocal=()=>{const d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());return d.toISOString().slice(0,16);};
@@ -7995,18 +7995,30 @@ function contrattoRifDettaglio(c){
 function fatturaCanoneDesc(c,periodoTxt){
   const forf=c.periodicita==='forfettario';
   const nn=contrattoNum(c); const hasNum=nn&&nn!=='—';
-  const mid=c.descrizione||c.oggetto||(hasNum?nn:'');
-  const det=contrattoRifDettaglio(c);
+  const testo=c.descrizione||c.oggetto||'';
+  // come sulla fattura elettronica: il testo del contratto senza "Affitto — " davanti;
+  // i riferimenti del contratto si aggiungono solo se il testo non li cita già
+  const mid=testo||`${contrattoTipoNome(c)}${hasNum?' '+nn:''}`;
+  const det=/contratt/i.test(testo)?'':contrattoRifDettaglio(c);
   const validita=[dmy(c.dataInizio),dmy(c.dataFine)].filter(Boolean).join(' – ');
   const coda=forf?(validita?` · validità ${validita}`:''):(periodoTxt?` · periodo ${periodoTxt}`:'');
-  return `${contrattoTipoNome(c)} — ${mid}${det?' '+det:''}${coda}`;
+  return `${mid}${det?' '+det:''}${coda}`;
+}
+/* riga di affitto/nolo (contratto a canone, non conferimento R10): sulla fattura elettronica non ha unità di misura */
+function fatturaRigaCanone(r,f){const c=(r&&r.__c)?S.contratti.find(x=>x.id===r.__c):fatturaRigaContratto(r,f);return (c&&contrattoIsCanone(c)&&!contrattoIsR10(c))?c:null;}
+/* descrizione di stampa allineata alla fattura elettronica */
+function fatturaDescStampaFE(f,r){
+  let d=fatturaRigaDescrizioneStampa(f,r);const c=fatturaRigaCanone(r,f);
+  if(c){const pre=contrattoTipoNome(c)+' — ';if(d.startsWith(pre))d=d.slice(pre.length);
+    const det=contrattoRifDettaglio(c);if(det&&d.indexOf(det)>-1&&/contratt/i.test(d.replace(det,'')))d=d.replace(' '+det,'').replace(det,'');}
+  return d.trim();
 }
 function fatturaRigaDescrizioneStampa(f,r){
   let d=String(r.descrizione||'');
   let c=r.canoneContrattoId?S.contratti.find(x=>x.id===r.canoneContrattoId):null;
   if(!c)c=S.contratti.find(x=>x.clienteId===f.clienteId&&(x.oggetto||x.descrizione)&&d.indexOf(String(x.oggetto||x.descrizione))>-1);
   if(c){ const det=contrattoRifDettaglio(c);
-    if(det && d.indexOf(det)<0){
+    if(det && d.indexOf(det)<0 && !/contratt/i.test(d)){
       const idx=d.indexOf(' · periodo');
       d=(idx>-1)?d.slice(0,idx)+' '+det+d.slice(idx):d+' '+det;
     }
@@ -8019,7 +8031,7 @@ function fatturaAddCanoneLine(c,opt){
   const p=PERIODICITA[c.periodicita]||PERIODICITA.giornaliero;
   fatturaAddLine({canoneContrattoId:c.id,periodoTxt:opt.periodoTxt||'',
     descrizione:fatturaCanoneDesc(c,opt.periodoTxt),
-    um:forf?'':p.um,quantita:opt.qta!=null?opt.qta:1,prezzoUnitario:num(c.prezzo),aliquotaIva:c.aliquotaIva!=null?c.aliquotaIva:22});
+    um:'',quantita:opt.qta!=null?opt.qta:1,prezzoUnitario:num(c.prezzo),aliquotaIva:c.aliquotaIva!=null?c.aliquotaIva:22});
 }
 function fatturaAddContratto(){
   const c=S.contratti.find(x=>x.id===(document.getElementById('f-contratto')||{}).value);
@@ -8086,7 +8098,7 @@ function openFatturaForm(id,dup){
   const clienteOpts=`<option value="">— seleziona —</option>`+S.clienti.map(c=>`<option value="${c.id}" ${f.clienteId===c.id?'selected':''}>${esc(c.ragioneSociale)}</option>`).join('');
   const matOpts=`<option value="">+ aggiungi da materiale…</option>`+S.materiali.map(m=>`<option value="${m.id}">${esc(m.descrizione)}</option>`).join('');
   const pagOpts=(isNC?`<option value="">— non indicata —</option>`:'')+S.modalitaPagamento.map(p=>`<option ${f.modalitaPagamento===p.nome?'selected':''}>${esc(p.nome)}</option>`).join('');
-  const righe=(f.righe&&f.righe.length?f.righe:[]).map(r=>fatturaLineRow(r.descManuale?r:{...r,descrizione:fatturaRigaDesc(r,f)})).join('');
+  const righe=(f.righe&&f.righe.length?f.righe:[]).map(r=>{const rr=fatturaRigaCanone(r,f)?{...r,um:''}:r;return fatturaLineRow(rr.descManuale?rr:{...rr,descrizione:fatturaRigaDesc(rr,f)});}).join('');
   const body=`
     ${isNC
       ? `<div class="note">${svg(IC.invoice)}<div><b>Nota di credito</b>: stessa numerazione delle fatture (su Aruba esce come FPR n./aa, tipo documento TD04). Scegli la fattura da stornare e le sue righe vengono copiate: lasciale tutte per uno <b>storno totale</b>, oppure togli righe o cambia importi per uno <b>storno parziale</b>. Se la fattura non è ancora incassata, la nota di credito ne riduce l&rsquo;importo da incassare; se è già incassata, la nota resta come rimborso da fare al cliente.</div></div>`
@@ -8819,20 +8831,23 @@ function printFattura(id){
   const rifParts=[];const isNC=fattIsNC(f);
   if(isNC){const r=fattNCRif(f);const rt=r?fattRifTxt(r):(f.rifFatturaTxt?'n. '+f.rifFatturaTxt:'');if(rt)rifParts.push('Nota di credito a storno della fattura '+rt);}
   (f.ddtIds||[]).forEach(did=>{const d=S.ddt.find(x=>x.id===did);if(d)rifParts.push(`DDT n. ${d.numero}/${d.anno} del ${dmy(d.data)}`);});
-  fatturaContrattiOf(f).forEach(cid=>{const c=S.contratti.find(x=>x.id===cid);if(c){const nn=contrattoNum(c);const capo=(nn&&nn!=='—')?`${contrattoTipoNome(c)} n. ${nn}`:`${contrattoTipoNome(c)}`;rifParts.push(`${capo}${c.oggetto?' — '+c.oggetto:''}${[dmy(c.dataInizio),dmy(c.dataFine)].filter(Boolean).length?' · periodo '+[dmy(c.dataInizio),dmy(c.dataFine)].filter(Boolean).join(' – '):''}`);}});
+  fatturaContrattiOf(f).forEach(cid=>{const c=S.contratti.find(x=>x.id===cid);if(c&&!(contrattoIsCanone(c)&&!contrattoIsR10(c))){const nn=contrattoNum(c);const capo=(nn&&nn!=='—')?`${contrattoTipoNome(c)} n. ${nn}`:`${contrattoTipoNome(c)}`;rifParts.push(`${capo}${c.oggetto?' — '+c.oggetto:''}${[dmy(c.dataInizio),dmy(c.dataFine)].filter(Boolean).length?' · periodo '+[dmy(c.dataInizio),dmy(c.dataFine)].filter(Boolean).join(' – '):''}`);}});
   if(f.causaleManuale)rifParts.push(f.causaleManuale);
   const ddtRef=rifParts.join(' · ');
-  const righeBase=f.righe.map(r=>({...r,descrizione:fatturaRigaDesc(r,f)}));
+  // affitto/nolo: niente unità di misura, come sulla fattura elettronica
+  const righeBase=f.righe.map(r=>{const c=fatturaRigaCanone(r,f);return {...r,descrizione:fatturaRigaDesc(r,f),um:c?'':(r.um||''),__c:c?c.id:''};});
   const righeView=fattRaggruppa?raggruppaRighe(righeBase):righeBase;
+  const conUM=!f.libera&&righeView.some(r=>String(r.um||'').trim()); // colonna U.M. solo se serve
+  const q2=v=>num(v).toLocaleString('it-IT',{minimumFractionDigits:2,maximumFractionDigits:3});
   const rows=righeView.map(r=>{const imp=num(r.quantita)*num(r.prezzoUnitario);return f.libera?`<tr>
-    <td>${esc(fatturaRigaDescrizioneStampa(f,r))}</td>
+    <td>${esc(fatturaDescStampaFE(f,r))}</td>
     <td class="n">${num(r.aliquotaIva)===0&&r.natura?esc(r.natura):num(r.aliquotaIva)+'%'}</td><td class="n">€ ${eur(imp)}</td></tr>`:`<tr>
-    <td>${esc(fatturaRigaDescrizioneStampa(f,r))}</td><td style="text-align:center">${esc(r.um||'')}</td>
-    <td class="n">${qty(r.quantita)}</td><td class="n">€ ${eur(r.prezzoUnitario)}</td>
+    <td>${esc(fatturaDescStampaFE(f,r))}</td>${conUM?`<td style="text-align:center">${esc(r.um||'')}</td>`:''}
+    <td class="n">${q2(r.quantita)}</td><td class="n">€ ${eur(r.prezzoUnitario)}</td>
     <td class="n">${num(r.aliquotaIva)===0&&r.natura?esc(r.natura):num(r.aliquotaIva)+'%'}</td><td class="n">€ ${eur(imp)}</td></tr>`;}).join('');
   const thead=f.libera
     ? `<tr><th style="text-align:left">Descrizione</th><th>IVA</th><th>Importo</th></tr>`
-    : `<tr><th style="text-align:left">Descrizione</th><th>U.M.</th><th>Q.tà</th><th>Prezzo unit.</th><th>IVA</th><th>Importo</th></tr>`;
+    : `<tr><th style="text-align:left">Descrizione</th>${conUM?'<th>U.M.</th>':''}<th>Q.tà</th><th>Prezzo unit.</th><th>IVA</th><th>Importo</th></tr>`;
   const riepilogo=f.riepilogo||fatturaTotals(f.righe).riepilogo;
   const html=`<div class="doc invoice">
     <div class="hdr">${coHeader()}

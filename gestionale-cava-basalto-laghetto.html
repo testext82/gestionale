@@ -845,7 +845,7 @@ function runSelfTests(){
     ok('Numero proposto dopo l’ultima FPR emessa su Aruba', fattNextNumber(2026).numero===Math.max(nextNumber('fattura',2026).numero,10)&&!!feAttivaFPR(5,2026)&&feIsNC(feAttivaFPR(5,2026)));
     ok('Vista per materiale: una riga per materiale e TRASPORTO, U.M. dei DDT', (()=>{const g=raggruppaRighe([{descrizione:'Sabbia  (DDT 28/2026)',um:'Tonnellate',quantita:25.22,prezzoUnitario:12,aliquotaIva:22},{descrizione:'Trasporto merce (DDT 28/2026) — a corpo',um:'A Viaggio',quantita:1,prezzoUnitario:270,aliquotaIva:22},{descrizione:'Sabbia  (DDT 29/2026)',um:'Tonnellate',quantita:24.34,prezzoUnitario:12,aliquotaIva:22},{descrizione:'Trasporto merce (DDT 29/2026) — a corpo',um:'A Viaggio',quantita:1,prezzoUnitario:270,aliquotaIva:22}]);
       return g.length===2&&g[0].descrizione==='SABBIA'&&g[0].um==='Tonnellate'&&g[0].quantita===49.56&&g[1].descrizione==='TRASPORTO'&&g[1].quantita===2;})());
-    ok('P.IVA confrontata anche con prefisso IT', pivaNorm('IT17987921008')===pivaNorm('17987921008')&&feUmEstesa('QUI')==='Quintali'&&feUmEstesa('UNO')==='');
+    ok('P.IVA confrontata anche con prefisso IT', pivaNorm('IT17987921008')===pivaNorm('17987921008')&&feUmEstesa('QUI')==='Quintali'&&feUmEstesa('UNO')==='UNO'&&fattUmCanoneDefault(1,'Mesi')==='UNO'&&fattUmCanoneDefault(47,'Ore')==='Ore');
     ok('Compensazione automatica NC/fattura stornata', feStato(S.fattureEl.find(x=>x.id==='e2'))==='saldata'&&feStato(S.fattureEl.find(x=>x.id==='e3'))==='saldata'&&!scadItems().some(r=>r.id==='e2'||r.id==='e3'));
     // validazioni
     ok('P.IVA valida', validaPivaIt('01983311000')===true);
@@ -7832,7 +7832,7 @@ function clienteDaFE(fe){const p=pivaNorm(fe&&fe.contropartePiva);
   if(!c){const n=bNorm((fe&&fe.controparteNome)||'');c=n?S.clienti.find(x=>!x.isAzienda&&bNorm(x.ragioneSociale||'')===n):null;}
   return c||null;}
 const FE_UM_ESTESA={QUI:'Quintali',QL:'Quintali',QLI:'Quintali',Q:'Quintali',TO:'Tonnellate',TN:'Tonnellate',TON:'Tonnellate',T:'Tonnellate',KG:'Kg',VG:'A Viaggio',VIAGGI:'A Viaggio',VIAGGIO:'A Viaggio',
-  HH:'Ore',H:'Ore',ORE:'Ore',GG:'Giorni',MC:'Metri cubi',M3:'Metri cubi',MQ:'Metri quadri',M2:'Metri quadri',ML:'Metri lineari',NR:'Numero',N:'Numero',NUM:'Numero',PZ:'Pezzi',UNO:'',AC:''};
+  HH:'Ore',H:'Ore',ORE:'Ore',GG:'Giorni',MC:'Metri cubi',M3:'Metri cubi',MQ:'Metri quadri',M2:'Metri quadri',ML:'Metri lineari',NR:'Numero',N:'Numero',NUM:'Numero',PZ:'Pezzi',UNO:'UNO',AC:'A corpo'};
 function feUmEstesa(um){const k=String(um||'').toUpperCase().replace(/[^A-Z0-9]/g,'');const v=(k in FE_UM_ESTESA)?FE_UM_ESTESA[k]:String(um||'').trim();
   const u=(S.unitaMisura||[]).map(x=>typeof x==='string'?x:(x&&x.nome)).find(n=>n&&v&&n.toLowerCase()===v.toLowerCase());return u||v;}
 const FE_MP_NOME={MP01:'Contanti',MP02:'Assegno',MP03:'Assegno circolare',MP05:'Bonifico',MP08:'Carta',MP12:'RIBA',MP19:'SEPA'};
@@ -8062,7 +8062,15 @@ function fatturaCanoneDesc(c,periodoTxt){
   const coda=forf?(validita?` · validità ${validita}`:''):(periodoTxt?` · periodo ${periodoTxt}`:'');
   return `${mid}${det?' '+det:''}${coda}`;
 }
-/* riga di affitto/nolo (contratto a canone, non conferimento R10): sulla fattura elettronica non ha unità di misura */
+/* U.M. delle righe di affitto/nolo come su Aruba: "UNO" con quantità 1 (affitti, noli a forfait/acconto/saldo),
+   le ore per i noli a ore. Se la fattura elettronica esiste, vale la U.M. della sua riga. */
+function fattUmCanoneDefault(q,um){const u=String(um||'').trim();if(num(q)===1&&(!u||/^(mes[ei]|giorn[oi]|ann[oi]|uno|unit[aà])$/i.test(u)))return 'UNO';return u||'UNO';}
+function fattUmCanone(f,r,i){
+  const fe=(f&&f.numero)?fatturaFE(f):null;const rr=(fe&&fe.righe)||[];
+  if(rr.length&&rr.length===((f.righe||[]).length)&&rr[i]&&String(rr[i].um||'').trim())return feUmEstesa(rr[i].um);
+  return fattUmCanoneDefault(r.quantita,r.um);
+}
+/* riga di affitto/nolo (contratto a canone, non conferimento R10) */
 function fatturaRigaCanone(r,f){const c=(r&&r.__c)?S.contratti.find(x=>x.id===r.__c):fatturaRigaContratto(r,f);return (c&&contrattoIsCanone(c)&&!contrattoIsR10(c))?c:null;}
 /* descrizione di stampa allineata alla fattura elettronica */
 function fatturaDescStampaFE(f,r){
@@ -8089,7 +8097,7 @@ function fatturaAddCanoneLine(c,opt){
   const p=PERIODICITA[c.periodicita]||PERIODICITA.giornaliero;
   fatturaAddLine({canoneContrattoId:c.id,periodoTxt:opt.periodoTxt||'',
     descrizione:fatturaCanoneDesc(c,opt.periodoTxt),
-    um:'',quantita:opt.qta!=null?opt.qta:1,prezzoUnitario:num(c.prezzo),aliquotaIva:c.aliquotaIva!=null?c.aliquotaIva:22});
+    um:fattUmCanoneDefault(opt.qta!=null?opt.qta:1,forf?'':(c.periodicita==='orario'?'Ore':p.um)),quantita:opt.qta!=null?opt.qta:1,prezzoUnitario:num(c.prezzo),aliquotaIva:c.aliquotaIva!=null?c.aliquotaIva:22});
 }
 function fatturaAddContratto(){
   const c=S.contratti.find(x=>x.id===(document.getElementById('f-contratto')||{}).value);
@@ -8105,7 +8113,7 @@ function fatturaPeriodoNolo(){
   const p=PERIODICITA[c.periodicita]||PERIODICITA.giornaliero;
   const row=document.querySelector(`#fatt-lines-body tr[data-canone="${c.id}"]`);
   const apply=(qta,periodoTxt)=>{
-    if(row){row.querySelector('.f-qta').value=qta;row.querySelector('.f-desc').value=fatturaCanoneDesc(c,periodoTxt);fatturaCalc();}
+    if(row){row.querySelector('.f-qta').value=qta;row.querySelector('.f-um').value=fattUmCanoneDefault(qta,c.periodicita==='orario'?'Ore':p.um);row.querySelector('.f-desc').value=fatturaCanoneDesc(c,periodoTxt);fatturaCalc();}
     else fatturaAddCanoneLine(c,{qta,periodoTxt});
   };
   if(c.periodicita==='forfettario'){apply(1,'');toast('Riga forfettaria');return;}
@@ -8158,7 +8166,7 @@ function openFatturaForm(id,dup){
   const clienteOpts=`<option value="">— seleziona —</option>`+S.clienti.map(c=>`<option value="${c.id}" ${f.clienteId===c.id?'selected':''}>${esc(c.ragioneSociale)}</option>`).join('');
   const matOpts=`<option value="">+ aggiungi da materiale…</option>`+S.materiali.map(m=>`<option value="${m.id}">${esc(m.descrizione)}</option>`).join('');
   const pagOpts=(isNC?`<option value="">— non indicata —</option>`:'')+((f.modalitaPagamento&&!S.modalitaPagamento.some(p=>p.nome===f.modalitaPagamento))?`<option selected>${esc(f.modalitaPagamento)}</option>`:'')+S.modalitaPagamento.map(p=>`<option ${f.modalitaPagamento===p.nome?'selected':''}>${esc(p.nome)}</option>`).join('');
-  const righe=(f.righe&&f.righe.length?f.righe:[]).map(r=>{const rr=fatturaRigaCanone(r,f)?{...r,um:''}:r;return fatturaLineRow(rr.descManuale?rr:{...rr,descrizione:fatturaRigaDesc(rr,f)});}).join('');
+  const righe=(f.righe&&f.righe.length?f.righe:[]).map((r,i)=>{const rr=fatturaRigaCanone(r,f)?{...r,um:fattUmCanone(f,r,i)}:r;return fatturaLineRow(rr.descManuale?rr:{...rr,descrizione:fatturaRigaDesc(rr,f)});}).join('');
   const body=`
     ${daFE?`<div class="note" style="border-color:var(--accent)">${svg(IC.invoice)}<div><b>Dati presi dalla ${isNC?'nota di credito':'fattura'} elettronica ${esc(daFE.numero)}</b> del ${dmy(daFE.data)} (Aruba), totale € ${eur(daFE.totale)}. Controlla e salva.${f.__ivaIncerta?' <b>Attenzione:</b> la fattura elettronica ha più aliquote IVA, verifica l&rsquo;IVA di ogni riga.':''}</div></div>`:''}
     ${isNC
@@ -8909,8 +8917,8 @@ function printFattura(id){
   fatturaContrattiOf(f).forEach(cid=>{const c=S.contratti.find(x=>x.id===cid);if(c&&!(contrattoIsCanone(c)&&!contrattoIsR10(c))){const nn=contrattoNum(c);const capo=(nn&&nn!=='—')?`${contrattoTipoNome(c)} n. ${nn}`:`${contrattoTipoNome(c)}`;rifParts.push(`${capo}${c.oggetto?' — '+c.oggetto:''}${[dmy(c.dataInizio),dmy(c.dataFine)].filter(Boolean).length?' · periodo '+[dmy(c.dataInizio),dmy(c.dataFine)].filter(Boolean).join(' – '):''}`);}});
   if(f.causaleManuale)rifParts.push(f.causaleManuale);
   const ddtRef=rifParts.join(' · ');
-  // affitto/nolo: niente unità di misura, come sulla fattura elettronica
-  const righeBase=f.righe.map(r=>{const c=fatturaRigaCanone(r,f);return {...r,descrizione:fatturaRigaDesc(r,f),um:c?'':(r.um||''),__c:c?c.id:''};});
+  // affitto/nolo: unità di misura come sulla fattura elettronica (UNO, oppure ore)
+  const righeBase=f.righe.map((r,i)=>{const c=fatturaRigaCanone(r,f);return {...r,descrizione:fatturaRigaDesc(r,f),um:c?fattUmCanone(f,r,i):(r.um||''),__c:c?c.id:''};});
   const righeView=fattVistaMateriale(f)?raggruppaRighe(righeBase):righeBase;
   const conUM=!f.libera&&righeView.some(r=>String(r.um||'').trim()); // colonna U.M. solo se serve
   const q2=v=>num(v).toLocaleString('it-IT',{minimumFractionDigits:2,maximumFractionDigits:3});

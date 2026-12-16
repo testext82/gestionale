@@ -851,6 +851,8 @@ function runSelfTests(){
       S.fattureEl.push({id:'e7',tipo:'attiva',tipoDoc:'TD01',numero:'FPR 7/26',data:'2026-05-04',controparteNome:'Cliente',totale:36.48,imponibile:29.9,imposta:6.58,aliquote:[{aliquota:22,imponibile:29.9,imposta:6.58,natura:''}],righe:[{descrizione:'SABBIA',quantita:'25.00',um:'QUI',prezzo:29.9}],pagamenti:[{scadenza:'2026-05-31',modalita:'MP05',importo:36.48}]});
       const a=fattAllineaFE(true).all,b=fattAllineaFE(true).all;
       return a>=1&&b===0&&fz.totale===36.48&&fz.data==='2026-05-04'&&fz.scadenza==='2026-05-31'&&fz.righe[0].um==='Quintali'&&fz.righePrimaFE.length===1&&fz.ddtIds[0]==='d1';})());
+    ok('Documento Aruba eliminato a mano non viene registrato di nuovo', (()=>{const fe=S.fattureEl.find(x=>x.id==='e7');const f=S.fatture.find(x=>x.id==='fz');
+      S.fatture=S.fatture.filter(x=>x.id!=='fz');fe.noAutoRegistra=true;const r=fattAllineaFE(true);const ok1=!S.fatture.some(x=>x.numero===7);delete fe.noAutoRegistra;S.fatture.push(f);return ok1&&r.reg===0;})());
     ok('Compensazione automatica NC/fattura stornata', feStato(S.fattureEl.find(x=>x.id==='e2'))==='saldata'&&feStato(S.fattureEl.find(x=>x.id==='e3'))==='saldata'&&!scadItems().some(r=>r.id==='e2'||r.id==='e3'));
     // validazioni
     ok('P.IVA valida', validaPivaIt('01983311000')===true);
@@ -7925,7 +7927,7 @@ function fattAllineaFE(noPersist){
   // documenti Aruba non ancora registrati
   const anni=[...new Set(S.fatture.map(f=>String(f.anno)))];
   anni.forEach(y=>{fattFEnonRegistrate(y).forEach(x=>{
-    const fe=x.e;const cli=clienteDaFE(fe);if(!cli)return;
+    const fe=x.e;if(fe.noAutoRegistra)return;const cli=clienteDaFE(fe);if(!cli)return;
     const {ivaIncerta}=feRigheInterne(fe);if(ivaIncerta)return;
     const d=feDupInterna(fe,cli);
     const t={imponibile:round2(num(fe.imponibile)),imposta:round2(num(fe.imposta)),totale:round2(num(fe.totale))};
@@ -7983,7 +7985,7 @@ function renderFatture(c){
       <select onchange="filtri.fatture.stato=this.value;render()"><option value="">Tutti gli stati</option><option value="dainc" ${f.stato==='dainc'?'selected':''}>Da incassare</option><option value="scadute" ${f.stato==='scadute'?'selected':''}>Scadute</option><option value="dascad" ${f.stato==='dascad'?'selected':''}>Da incassare con scadenza futura</option><option value="incassate" ${f.stato==='incassate'?'selected':''}>Incassate</option><option value="nc" ${f.stato==='nc'?'selected':''}>Solo note di credito</option></select>
     </div>
     ${(()=>{const y=new Date().getFullYear();const nr=fattFEnonRegistrate(y);if(!nr.length)return '';
-      return `<div class="note" style="margin-bottom:12px;align-items:center">${svg(IC.invoice)}<div style="flex:1">Emessi su Aruba e non ancora registrati qui: ${nr.map(x=>`<b>${esc(x.e.numero)}</b> ${feIsNC(x.e)?'(nota di credito) ':''}${esc(x.e.controparteNome||'')} € ${eur(x.e.totale)} <button class="btn sm" style="margin:2px 8px 2px 4px" onclick="feRegistraInterna('${x.e.id}')">Registra</button>`).join(' ')}</div></div>`;})()}
+      return `<div class="note" style="margin-bottom:12px;align-items:center">${svg(IC.invoice)}<div style="flex:1">Emessi su Aruba e non ancora registrati qui: ${nr.map(x=>`<b>${esc(x.e.numero)}</b> ${feIsNC(x.e)?'(nota di credito) ':''}${esc(x.e.controparteNome||'')} € ${eur(x.e.totale)}${x.e.noAutoRegistra?' <span class="sub">(eliminata qui)</span>':''} <button class="btn sm" style="margin:2px 8px 2px 4px" onclick="feRegistraInterna('${x.e.id}')">Registra</button>`).join(' ')}</div></div>`;})()}
     <div class="card">
       ${S.fatture.length===0
         ? emptyState('invoice','Nessuna fattura','Crea una fattura da uno o più DDT, oppure senza DDT (contratto / causale libera).',`<button class="btn primary" onclick="openFatturaForm()">${svg(IC.plus)} Nuova fattura</button>`)
@@ -8058,10 +8060,13 @@ function delFattura(id){
   const f0=S.fatture.find(x=>x.id===id);if(!f0)return;
   const ncs=fattNCdi(f0);
   const titolo=fattIsNC(f0)?'Eliminare questa nota di credito?':'Eliminare questa fattura?';
-  const msg=fattIsNC(f0)?'Se riduceva una fattura ancora da incassare, quella fattura tornerà con l’importo pieno.'
-    :('I DDT collegati torneranno "da fatturare".'+(ncs.length?` Le note di credito collegate (${ncs.map(n=>n.numero+'/'+n.anno).join(', ')}) resteranno, senza più il collegamento alla fattura.`:''));
+  const fe0=fatturaFE(f0);
+  const msg=(fattIsNC(f0)?'Se riduceva una fattura ancora da incassare, quella fattura tornerà con l’importo pieno.'
+    :('I DDT collegati torneranno "da fatturare".'+(ncs.length?` Le note di credito collegate (${ncs.map(n=>n.numero+'/'+n.anno).join(', ')}) resteranno, senza più il collegamento alla fattura.`:'')))
+    +(fe0?` La ${fe0.numero} resta tra le fatture elettroniche e non verrà più registrata qui in automatico: se ti serve di nuovo, usa "Registra" nell’avviso in alto.`:'');
   confirmDialog(titolo,msg,()=>{
     const f=S.fatture.find(x=>x.id===id);
+    {const fe=fatturaFE(f);if(fe)fe.noAutoRegistra=true;} // eliminata a mano: niente registrazione automatica
     if(f)(f.ddtIds||[]).forEach(did=>{const d=S.ddt.find(x=>x.id===did);if(d)d.fatturato=false;});
     S.fatture=S.fatture.filter(x=>x.id!==id);
     releaseNumber('fattura',S.fatture,f);
@@ -8577,6 +8582,7 @@ function saveFattura(id,anno){
   else S.fatture.push(data);
   commitNumber('fattura',data.anno,data.numero);
   logAction(isNC?(id?'Nota di credito modificata':'Nota di credito creata'):(id?'Fattura modificata':'Fattura creata'),fattLabel(data)+' · '+(clienteName(data.clienteId)||''));
+  {const fe=fatturaFE(data);if(fe&&fe.noAutoRegistra)delete fe.noAutoRegistra;}
   persist();render();
   {const fe=fatturaFE(data);if(fe&&Math.abs(num(fe.totale)-num(data.totale))>0.01){toast(`${fattLabel(data)} salvata · attenzione: il totale (€ ${eur(data.totale)}) è diverso da Aruba (€ ${eur(fe.totale)})`);return true;}}
   toast(fattLabel(data)+' salvata');return true;

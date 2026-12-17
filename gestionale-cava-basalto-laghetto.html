@@ -6096,27 +6096,54 @@ function bancaParse(text){
   return out;
 }
 function bancaChiave(m){return [m.dataContabile,m.importo.toFixed(2),bNorm(m.causale),bNorm(m.descrizione)].join('|');}
+/* STESSO movimento già presente con un testo diverso = DOPPIONE.
+   Nel giorno dell'accredito la banca esporta una descrizione PROVVISORIA (breve); nei giorni seguenti la completa
+   ("Info aggiuntive", ID bonifico…). Per la chiave esatta sarebbero due movimenti diversi, ma è lo stesso
+   (caso reale: bonifico Romana Condotte del 27/11/2026 importato due volte). È lo stesso movimento se hanno
+   stessa data contabile, stesso importo, stessa causale e una descrizione è l'inizio dell'altra
+   oppure hanno lo stesso riferimento bancario (numero di almeno 10 cifre). */
+function bancaRifNumerici(d){return bNorm(d).match(/\b\d{10,}\b/g)||[];}
+function bancaStessoMov(a,b){
+  if(!a||!b||a.dataContabile!==b.dataContabile)return false;
+  if(round2(+a.importo||0).toFixed(2)!==round2(+b.importo||0).toFixed(2))return false;
+  if(bNorm(a.causale)!==bNorm(b.causale))return false;
+  const da=bNorm(a.descrizione),db=bNorm(b.descrizione);
+  if(da===db)return true;
+  const corta=da.length<=db.length?da:db,lunga=da.length<=db.length?db:da;
+  if(corta.length>=12&&lunga.startsWith(corta))return true;
+  const rb=new Set(bancaRifNumerici(b.descrizione));
+  return bancaRifNumerici(a.descrizione).some(x=>rb.has(x));
+}
 async function bancaImport(input){
   const files=[...input.files];input.value='';
-  let added=0,skip=0,err=0;
+  let added=0,skip=0,err=0,agg=0;
   for(const f of files){
     try{
       const buf=await f.arrayBuffer();
       let text;try{text=new TextDecoder('windows-1252').decode(buf);}catch(e){text=new TextDecoder().decode(buf);}
       const rows=bancaParse(text);
       const seen={};
-      for(const r of rows){
-        const base=bancaChiave(r);const n=(seen[base]=(seen[base]||0)+1);r.chiave=base+'#'+n;
-        if(S.movimentiBanca.some(x=>x.chiave===r.chiave)){skip++;continue;}
-        r.id=uid();r.riconciliato=false;r.fatturaIds=[];r.categoria=bancaAutoCat(r);
-        S.movimentiBanca.push(r);added++;
-      }
+      rows.forEach(r=>{const base=bancaChiave(r);const n=(seen[base]=(seen[base]||0)+1);r.chiave=base+'#'+n;});
+      // 1° giro: stessa chiave esatta = già presente. Ogni movimento presente "copre" una sola riga del file.
+      const presi=new Set(),resto=[];
+      rows.forEach(r=>{const x=S.movimentiBanca.find(y=>!presi.has(y)&&y.chiave===r.chiave);if(x){presi.add(x);skip++;}else resto.push(r);});
+      // 2° giro: stesso movimento con descrizione provvisoria/completa = doppione, non si importa
+      const nuovi=[];
+      resto.forEach(r=>{
+        const x=S.movimentiBanca.find(y=>!presi.has(y)&&bancaStessoMov(y,r));
+        if(!x){nuovi.push(r);return;}
+        presi.add(x);skip++;
+        // si tiene la descrizione più completa; riconciliazione, categoria e note già impostate non si toccano
+        if(bNorm(r.descrizione).length>bNorm(x.descrizione).length){x.descrizione=r.descrizione;x.chiave=r.chiave;if(!x.note&&r.note)x.note=r.note;agg++;}
+      });
+      nuovi.forEach(r=>{r.id=uid();r.riconciliato=false;r.fatturaIds=[];r.categoria=bancaAutoCat(r);S.movimentiBanca.push(r);added++;});
     }catch(e){console.error(e);err++;}
   }
   if(added)logAction('Movimenti bancari importati',added+' movimenti');
+  if(agg)logAction('Movimenti bancari aggiornati',agg+' già presenti con descrizione provvisoria: testo completato, nessun doppione');
   const nlk=cartaLinkBanca();
   persist();render();
-  toast(`Importati ${added} movimenti`+(skip?` · ${skip} già presenti`:'')+(err?` · ${err} file non letti`:'')+(nlk?` · ${nlk} addebito/i carta collegato/i`:''));
+  toast(`Importati ${added} movimenti`+(skip?` · ${skip} già presenti`:'')+(agg?` (${agg} con descrizione completata)`:'')+(err?` · ${err} file non letti`:'')+(nlk?` · ${nlk} addebito/i carta collegato/i`:''));
 }
 function bancaFiltra(){
   let r=[...S.movimentiBanca];
@@ -6252,9 +6279,45 @@ function abbuoniDialog(y){
       <div class="sub" style="margin-bottom:6px">Queste NON sono conteggiate negli abbuoni: di solito sono riconciliazioni con un importo lasciato <b>non allocato</b> o pagamenti parziali. Apri la voce e correggi l'abbinamento.</div>${tbl(d.verificare)}`:''}`;
   openModal('Abbuoni / arrotondamenti'+(y?' '+y:''),body,()=>true,{wide:true,submitLabel:'Chiudi'});
 }
+/* Numeri di fattura citati nella causale ("PAGAMENTO FATTURA 33 DEL 02/11/2026", "Saldo fatt. n. 23", "FT 1234").
+   Restituisce una mappa numero → anno ('' se la causale non riporta la data). */
+function bancaFattCitate(m){
+  const t=bNorm((m.descrizione||'')+' '+(m.causale||''));const out=new Map();
+  const re=/\b(?:FATTURA|FATTURE|FATT|FAT|FT)\s+(?:(?:N|NR|NUM|NUMERO)\s+)?(?:(20[2-3]\d)\s+(\d{1,8})|(\d{1,12}))\b(?:\s+DEL\s+\d{1,2}\s+\d{1,2}\s+(\d{4}|\d{2})\b)?/g;let x;
+  while((x=re.exec(t))){const n=String(+(x[2]||x[3]));let y=x[1]||x[4]||'';if(y.length===2)y='20'+y;if(!out.has(n)||(!out.get(n)&&y))out.set(n,y);}
+  return out;
+}
+/* Numeri di una fattura, senza l'anno: "FPR 33/26" → 33 · "17/001" → 17 e 1 · "2026/000123" → 123 · "2026-10" → 10 */
+function feNumeri(f){
+  let s=String((f&&f.numero)||'').toUpperCase();const y=String((f&&f.data)||'').slice(0,4);
+  if(/^\d{4}$/.test(y)){s=s.replace(new RegExp('[/\\-]\\s*(?:'+y+'|'+y.slice(2)+')\\s*$'),'').replace(new RegExp('^\\D*'+y+'\\s*[/\\-]'),'');}
+  return (s.match(/\d+/g)||[]).map(r=>String(+r));
+}
+function bancaCitaFattura(cit,f){if(!cit||!cit.size)return false;const n=feNumeri(f).find(x=>cit.has(x));if(!n)return false;const y=cit.get(n);return !y||String(f.data||'').slice(0,4)===y;}
+function bancaNomeHit(f,nd){const toks=bNorm(f.controparteNome).split(' ').filter(t=>t.length>=4);return toks.filter(t=>nd.includes(t)).length;}
+/* Fattura già pagata per intero da un ALTRO movimento (banca o carta). Non basta lo stato "saldata":
+   le fatture con ritenuta risultano sempre saldate anche quando il bonifico non è ancora arrivato. */
+function fePagataDaAltroMov(f,m){
+  const altri=(f.alloc||[]).some(a=>a.movId&&a.movId!==m.id)||(!!f.movimentoId&&f.movimentoId!==m.id);
+  return altri&&feResiduo(f)<=0.005;
+}
+/* Fatture della controparte citate per numero nella causale: aperte e già pagate da un altro movimento.
+   doppione = la causale cita SOLO fatture già pagate da altri movimenti: quasi sempre è un movimento importato due volte. */
+function bancaCitazione(m){
+  const cit=bancaFattCitate(m);const res={cit,aperte:[],saldate:[],doppione:false};
+  if(!cit.size)return res;
+  const nd=bNorm(m.descrizione+' '+m.causale);const tipoF=m.tipo==='E'?'attiva':'passiva';
+  (S.fattureEl||[]).forEach(f=>{if(f.tipo!==tipoF||feIsNC(f))return;if(!bancaCitaFattura(cit,f))return;if(bancaNomeHit(f,nd)<1)return;
+    (fePagataDaAltroMov(f,m)?res.saldate:res.aperte).push(f);});
+  res.doppione=!res.aperte.length&&res.saldate.length>0;
+  return res;
+}
+/* Pagamento ANTICIPATO rispetto alla fattura (proforma, preavviso, parcella, acconto, offerta): qui è normale
+   che la fattura elettronica abbia una data di qualche giorno successiva al bonifico. */
+function bancaPagAnticipato(m){return /\b(?:PROFORMA|PRO FORMA|PREAVVISO|ACCONTO|ANTICIPO|OFFERTA|PREVENTIVO|PARCELLA|PARCELLE)\b/.test(bNorm((m.descrizione||'')+' '+(m.causale||'')));}
 function bancaCandidati(m){
   const absImp=Math.abs(m.importo);const tipoF=m.tipo==='E'?'attiva':'passiva';const dmov=m.dataContabile;
-  const nd=bNorm(m.descrizione+' '+m.causale);
+  const nd=bNorm(m.descrizione+' '+m.causale);const cit=bancaFattCitate(m);const antic=bancaPagAnticipato(m);
   const tipoNC=m.tipo==='E'?'passiva':'attiva';
   return S.fattureEl.filter(f=>feStato(f)!=='saldata'&&num(f.totale)>0.01&&((!feIsNC(f)&&f.tipo===tipoF)||(feIsNC(f)&&f.tipo===tipoNC))).map(f=>{
     let score=0;const res=feResiduo(f);const net=(fePagato(f)<0.005)?feNetto(f):0;
@@ -6263,8 +6326,13 @@ function bancaCandidati(m){
     const toks=bNorm(f.controparteNome).split(' ').filter(t=>t.length>=4);
     const hit=toks.filter(t=>nd.includes(t)).length;
     if(toks.length){if(hit>=2)score+=40;else if(hit===1)score+=20;}
-    if(f.data){if(f.data<=dmov){const gg=(new Date(dmov)-new Date(f.data))/86400000;score+=(gg<=120?15:3);}else score-=10;}
-    return {f,score,diff,res};
+    // fattura emessa DOPO il pagamento: ammessa solo per pagamenti anticipati (proforma, preavviso, acconto, offerta)
+    // entro 90 giorni; altrimenti non può essere lei (mai "ottima", esclusa dall'automatico)
+    const succ=!!(f.data&&dmov&&f.data>dmov);const ggDopo=succ?(new Date(f.data)-new Date(dmov))/86400000:0;
+    const anticipata=succ&&antic&&ggDopo<=90;const dopo=succ&&!anticipata;
+    if(f.data){if(!succ){const gg=(new Date(dmov)-new Date(f.data))/86400000;score+=(gg<=120?15:3);}else if(anticipata)score+=10;else score-=60;}
+    const citata=bancaCitaFattura(cit,f);if(citata)score+=30;
+    return {f,score,diff,res,dopo,anticipata,citata};
   }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score);
 }
 function bancaCombinazioni(m){
@@ -6319,8 +6387,12 @@ function bancaRiconcilia(id){
       <input type="checkbox" ${bancaSel.has(f.id)?'checked':''} onchange="bancaTogglePick('${f.id}',this.checked)" style="cursor:pointer">
       <div style="flex:1"><div class="strong">${esc(f.controparteNome||'—')}</div><div class="sub">N. ${esc(f.numero||'—')} · ${f.data?dmy(f.data):'—'} · tot € ${eur(f.totale)}${parz?' · <b>residuo € '+eur(res)+'</b>':''}</div></div>
       <input type="number" step="0.01" min="0" id="alloc-${f.id}" value="${sugg.toFixed(2)}" oninput="bancaUpdSum('${m.id}')" style="width:94px;text-align:right;padding:4px 6px" title="Importo da allocare a questa fattura">
+      ${x.citata?'<span class="pill ok" title="Il numero di questa fattura è scritto nella causale del movimento">citata</span>':''}${x.dopo?'<span class="pill warn" title="La fattura ha una data successiva al movimento: difficilmente è questo il suo pagamento">⚠ emessa dopo il pagamento</span>':''}${x.anticipata?'<span class="pill grey" title="La causale indica un pagamento anticipato (proforma, preavviso, acconto, offerta): la fattura successiva è normale">pagamento anticipato</span>':''}
       <span class="pill ${lvl}" title="Affinità">${lab}</span></div>`;};
+  const cz=bancaCitazione(m);
+  const avvDopp=cz.doppione?`<div class="note" style="border-color:var(--warn);background:var(--warn-soft)"><div><b style="color:var(--warn)">⚠ Possibile doppione.</b> La causale cita ${cz.saldate.map(f=>'la fattura N. '+esc(f.numero||'?')+(f.dataPag?' (saldata il '+dmy(f.dataPag)+')':' (già saldata)')).join(', ')}. Se il pagamento è già registrato con un altro movimento, questo è un doppione da eliminare.</div></div>`:'';
   const body=`<div class="note">${svg(IC.card)}<div>Movimento del <b>${dmy(m.dataContabile)}</b> · <b style="color:${m.tipo==='E'?'var(--ok)':'var(--danger)'}">€ ${eur(absImp)}</b> ${m.tipo==='E'?'(entrata)':'(uscita)'}<br><span class="sub">${esc(m.causale||'')} — ${esc(m.descrizione||'')}</span></div></div>
+    ${avvDopp}
     <div class="section-label">Fatture ${m.tipo==='E'?'attive':'passive'} compatibili</div>
     ${cand.length?cand.map(row).join(''):'<div class="sub">Nessuna proposta automatica singola.</div>'}
     ${comboHtml}
@@ -6343,13 +6415,16 @@ function bancaCercaFatt(movId,q){
     return `<div style="display:flex;gap:8px;align-items:center;padding:7px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px">
     <input type="checkbox" ${bancaSel.has(f.id)?'checked':''} onchange="bancaTogglePick('${f.id}',this.checked)" style="cursor:pointer">
     <div style="flex:1"><div class="strong">${esc(f.controparteNome||'—')}</div><div class="sub">N. ${esc(f.numero||'—')} · ${f.data?dmy(f.data):'—'} · tot € ${eur(f.totale)}${parz?' · <b>residuo € '+eur(resd)+'</b>':''}</div></div>
+    ${(f.data&&m.dataContabile&&f.data>m.dataContabile&&!bancaPagAnticipato(m))?'<span class="pill warn" title="La fattura ha una data successiva al movimento">⚠ emessa dopo il pagamento</span>':''}
     <input type="number" step="0.01" min="0" id="alloc-${f.id}" value="${sugg.toFixed(2)}" oninput="bancaUpdSum('${m.id}')" style="width:94px;text-align:right;padding:4px 6px" title="Importo da allocare"></div>`;}).join('')||'<div class="sub">Nessun risultato.</div>';
 }
 function bancaUpdSum(movId){
   const m=S.movimentiBanca.find(x=>x.id===movId);const el=document.getElementById('banca-sum');if(!m||!el)return;
   let s=0;bancaSel.forEach(fid=>{const inp=document.getElementById('alloc-'+fid);s+=inp?(parseFloat(inp.value)||0):0;});
   s=round2(s);const abs=round2(Math.abs(m.importo));const diff=round2(abs-s);
-  el.innerHTML=bancaSel.size?`Allocato: € ${eur(s)} / Movimento: € ${eur(abs)}${Math.abs(diff)>0.005?` · <b style="color:var(--warn)">non allocato € ${eur(diff)}</b>`:' ✓'}`:'Seleziona le fatture da abbinare e indica l\'importo.';
+  const dopo=bancaPagAnticipato(m)?[]:[...bancaSel].map(fid=>S.fattureEl.find(x=>x.id===fid)).filter(f=>f&&f.data&&m.dataContabile&&f.data>m.dataContabile);
+  const avv=dopo.length?`<div style="color:var(--warn);margin-top:6px">⚠ ${dopo.map(f=>'N. '+esc(f.numero||'?')+' del '+dmy(f.data)).join(', ')}: ${dopo.length>1?'fatture emesse':'fattura emessa'} dopo il pagamento del ${dmy(m.dataContabile)}. Controlla che sia l'abbinamento giusto.</div>`:'';
+  el.innerHTML=bancaSel.size?`Allocato: € ${eur(s)} / Movimento: € ${eur(abs)}${Math.abs(diff)>0.005?` · <b style="color:var(--warn)">non allocato € ${eur(diff)}</b>`:' ✓'}${avv}`:'Seleziona le fatture da abbinare e indica l\'importo.';
 }
 function bancaConferma(movId){
   const m=S.movimentiBanca.find(x=>x.id===movId);if(!m)return true;
@@ -6753,12 +6828,17 @@ function cartaAnnulla(id){const t=S.speseCarta.find(x=>x.id===id);if(!t)return;(
    differenze (abbuono da decidere) e movimenti senza fattura. Sequenziale: una fattura appena riconciliata
    non è più candidata per i movimenti successivi. */
 function bancaRiconciliaAuto(){
-  const rep={done:0,ambigui:0,cumulativi:0,piccoleDiff:0,nessunMatch:0,voci:[]};
+  const rep={done:0,ambigui:0,cumulativi:0,piccoleDiff:0,nessunMatch:0,doppioni:0,voci:[],vociDoppioni:[]};
   (S.movimentiBanca||[]).forEach(m=>{
     if(m.riconciliato||m.categoria||m.cartaMese||m.fuoriArchivio)return;
     if(bancaAutoCat(m)==='Carta di credito')return; // gli addebiti carta si gestiscono nella sezione Carta
     const absImp=round2(Math.abs(m.importo));
-    const cands=bancaCandidati(m);
+    // la causale cita una fattura GIÀ saldata con un altro movimento: possibile doppione, non si abbina a nient'altro
+    const cz=bancaCitazione(m);
+    if(cz.doppione){rep.doppioni++;rep.vociDoppioni.push({data:m.dataContabile,imp:m.importo,fnum:cz.saldate.map(f=>f.numero||'?').join(', '),nome:cz.saldate[0].controparteNome});return;}
+    // mai una fattura emessa dopo il pagamento (salvo pagamenti anticipati); se la causale cita una fattura aperta, solo quella
+    let cands=bancaCandidati(m).filter(c=>!c.dopo);
+    if(cz.aperte.length)cands=cands.filter(c=>cz.aperte.includes(c.f));
     const exact=cands.filter(c=>Math.abs(feResiduo(c.f)-absImp)<0.01&&c.score>=120);
     if(exact.length===1){
       const f=exact[0].f;const imp=round2(feResiduo(f));
@@ -6766,6 +6846,9 @@ function bancaRiconciliaAuto(){
       m.riconciliato=true;m.fatturaIds=[f.id];m.categoria='';m.residuoRic=round2(absImp-imp);
       rep.done++;rep.voci.push({data:m.dataContabile,imp:m.importo,fnum:f.numero,nome:f.controparteNome});
     }else if(exact.length>1){rep.ambigui++;}
+    else if(cz.aperte.length){ // fattura citata ma importo diverso: si decide a mano
+      if(cands.some(c=>c.score>=120))rep.piccoleDiff++;else rep.nessunMatch++;
+    }
     else{
       const combos=bancaCombinazioni(m);
       const exactCombo=combos.filter(cb=>Math.abs(cb.sum-absImp)<0.01);
@@ -6789,10 +6872,11 @@ function bancaRiconciliaAutoBtn(){
   const r=bancaRiconciliaAuto();
   if(r.done)logAction('Riconciliazione automatica',r.done+' movimenti');
   persist();render();
-  const left=r.ambigui+r.cumulativi+r.piccoleDiff+r.nessunMatch;
+  const left=r.ambigui+r.cumulativi+r.piccoleDiff+r.nessunMatch+r.doppioni;
   const body=`<div class="note">${svg(IC.card)}<div><b>${r.done}</b> movimenti riconciliati automaticamente (abbinamento univoco, importo esatto sul residuo e nome corrispondente).${left?` <b>${left}</b> lasciati da controllare a mano, come richiesto.`:''}</div></div>
     ${r.done?`<div class="section-label">Riconciliati (${r.done})</div><table style="width:100%"><tbody>${r.voci.map(v=>`<tr><td class="sub" style="white-space:nowrap">${v.data?dmy(v.data):'—'}</td><td>${esc(v.nome||'')} · N.${esc(v.fnum||'?')}</td><td class="num" style="white-space:nowrap">€ ${eur(Math.abs(v.imp))}</td></tr>`).join('')}</tbody></table>`:'<div class="sub">Nessun nuovo abbinamento certo trovato.</div>'}
-    ${left?`<div class="section-label" style="margin-top:12px">Lasciati da controllare (${left})</div><div class="sub" style="line-height:1.6">• <b>${r.ambigui}</b> ambigui (più fatture dello stesso importo)<br>• <b>${r.cumulativi}</b> cumulativi (somma di più fatture)<br>• <b>${r.piccoleDiff}</b> con piccola differenza da decidere (abbuono)<br>• <b>${r.nessunMatch}</b> senza fattura corrispondente</div>`:''}`;
+    ${left?`<div class="section-label" style="margin-top:12px">Lasciati da controllare (${left})</div><div class="sub" style="line-height:1.6">• <b>${r.ambigui}</b> ambigui (più fatture dello stesso importo)<br>• <b>${r.cumulativi}</b> cumulativi (somma di più fatture)<br>• <b>${r.piccoleDiff}</b> con piccola differenza da decidere (abbuono)<br>• <b>${r.nessunMatch}</b> senza fattura corrispondente${r.doppioni?`<br>• <b style="color:var(--warn)">${r.doppioni}</b> <b style="color:var(--warn)">possibili doppioni</b>: la causale cita una fattura già saldata con un altro movimento`:''}</div>`:''}
+    ${r.doppioni?`<div class="section-label" style="color:var(--warn);margin-top:12px">⚠ Possibili doppioni (${r.doppioni})</div><div class="sub" style="margin-bottom:6px">Controlla se sono movimenti importati due volte: in quel caso elimina il doppione.</div><table style="width:100%"><tbody>${r.vociDoppioni.map(v=>`<tr><td class="sub" style="white-space:nowrap">${v.data?dmy(v.data):'—'}</td><td>${esc(v.nome||'')} · cita N.${esc(v.fnum||'?')} (già saldata)</td><td class="num" style="white-space:nowrap">€ ${eur(Math.abs(v.imp))}</td></tr>`).join('')}</tbody></table>`:''}`;
   openModal('Riconciliazione automatica',body,()=>true,{wide:true,submitLabel:'Chiudi'});
 }
 /* Abbina automaticamente una spesa carta alla fattura passiva con importo ESATTO (e nome compatibile se più di una). Conservativo: solo abbinamenti univoci. */

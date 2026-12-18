@@ -1,5 +1,5 @@
 {
-  "version": "2026.12.17-2",
-  "data": "17/12/2026",
-  "novita": "tasto Annulla (↶ in alto o Ctrl+Z) e numero di versione visibile sotto il nome"
+  "version": "2026.12.18-1",
+  "data": "18/12/2026",
+  "novita": "in Fatture elettroniche il pulsante «Importa fattura PDF» legge la fattura dal PDF (es. bollette Illumia) e la inserisce da sola"
 }

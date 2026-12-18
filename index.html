@@ -692,7 +692,7 @@ async function persist(){
    insieme al file version.json che sta accanto a index.html su GitHub Pages.
    Il programma controlla version.json all'avvio, ogni 15 minuti e quando si torna sulla scheda:
    se online c'è una versione PIÙ RECENTE di quella in uso, compare l'avviso con il tasto «Aggiorna ora». */
-const APP_VERSION='2026.12.17-2';
+const APP_VERSION='2026.12.18-1';
 function verParse(v){const m=String(v||'').match(/^(\d{4})\.(\d{2})\.(\d{2})-(\d+)$/);return m?[+m[1],+m[2],+m[3],+m[4]]:null;}
 function verCmp(a,b){const x=verParse(a),y=verParse(b);if(!x||!y)return 0;for(let i=0;i<4;i++){if(x[i]!==y[i])return x[i]-y[i];}return 0;}
 function verLabel(v){const p=verParse(v);return p?`${String(p[2]).padStart(2,'0')}/${String(p[1]).padStart(2,'0')}/${p[0]} n. ${p[3]}`:String(v||'');}
@@ -7206,31 +7206,46 @@ function feBuildRecord(d){
     pagamenti:[], righe:[], pagata:false, dataPag:'', manuale:true,
     scadenza:d.scadenza||''};
 }
-function feAddManuale(){
+/* pre (facoltativo) = {file, r, altri}: dati letti da un PDF con fePdfParse, per completare a mano quello che manca. */
+function feAddManuale(pre){
   const oggi=today();
-  const body=`
+  const r=(pre&&pre.r)||{};
+  const v=x=>x==null?'':esc(String(x));
+  const n2=x=>(x==null||x==='')?'':Number(x).toFixed(2);
+  const totPdf=r.totale>0;
+  const avviso=pre?`<div class="sub" style="margin-bottom:10px;padding:8px 10px;border-radius:8px;background:rgba(217,119,6,.12)">
+      Dati letti da <b>${esc(pre.file||'PDF')}</b>${r.numero?'':' (il PDF non contiene testo leggibile)'}: controlla e completa${r.mancano&&r.mancano.length?' — mancano: <b>'+esc(r.mancano.join(', '))+'</b>':''}.
+      ${pre.altri?`<br>Altri PDF da completare: ${esc(pre.altri.join(', '))}.`:''}</div>`:'';
+  const body=`${avviso}
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
       <div class="field"><label>Tipo</label><select id="fm-tipo"><option value="passiva">Passiva (ricevuta)</option><option value="attiva">Attiva (emessa)</option></select></div>
-      <div class="field"><label>Numero documento</label><input id="fm-numero" placeholder="es. 412503590142"></div>
-      <div class="field"><label>Controparte (fornitore/cliente)</label><input id="fm-nome" placeholder="es. ILLUMIA S.P.A."></div>
-      <div class="field"><label>P.IVA / C.F.</label><input id="fm-piva" placeholder="es. 02356770988"></div>
-      <div class="field"><label>Data documento</label><input id="fm-data" type="date" value="${oggi}"></div>
-      <div class="field"><label>Scadenza (facolt.)</label><input id="fm-scad" type="date"></div>
-      <div class="field"><label>Imponibile €</label><input id="fm-imp" type="number" step="0.01" oninput="feManualeCalc(false)"></div>
-      <div class="field"><label>IVA €</label><input id="fm-iva" type="number" step="0.01" oninput="feManualeCalc(true)"></div>
-      <div class="field"><label>Totale €</label><input id="fm-tot" type="number" step="0.01"></div>
-      <div class="field"><label>File PDF (facolt.)</label><input id="fm-file" placeholder="nome del file PDF"></div>
+      <div class="field"><label>Numero documento</label><input id="fm-numero" placeholder="es. 412503590142" value="${v(r.numero)}"></div>
+      <div class="field"><label>Controparte (fornitore/cliente)</label><input id="fm-nome" placeholder="es. ILLUMIA S.P.A." value="${v(r.nome)}"></div>
+      <div class="field"><label>P.IVA / C.F.</label><input id="fm-piva" placeholder="es. 02356770988" value="${v(r.piva)}"></div>
+      <div class="field"><label>Data documento</label><input id="fm-data" type="date" value="${v(r.data||oggi)}"></div>
+      <div class="field"><label>Scadenza (facolt.)</label><input id="fm-scad" type="date" value="${v(r.scadenza)}"></div>
+      <div class="field"><label>Imponibile €</label><input id="fm-imp" type="number" step="0.01" oninput="feManualeCalc(false)" value="${n2(r.imponibile)}"></div>
+      <div class="field"><label>IVA €</label><input id="fm-iva" type="number" step="0.01" oninput="feManualeCalc(true)" value="${n2(r.imposta)}"></div>
+      <div class="field"><label>Totale €</label><input id="fm-tot" type="number" step="0.01" value="${totPdf?n2(r.totale):''}" ${totPdf?'data-pdf="1"':''} oninput="this.removeAttribute('data-pdf')"></div>
+      <div class="field"><label>File PDF (facolt.)</label><input id="fm-file" placeholder="nome del file PDF" value="${v(pre&&pre.file)}"></div>
     </div>
-    <div class="sub" style="margin-top:6px">Inserendo l'imponibile, IVA (22%) e totale si calcolano in automatico; puoi correggerli. Il totale è obbligatorio.</div>`;
-  openModal('Inserisci fattura manualmente',body,()=>feSalvaManuale(),{wide:true,submitLabel:'Aggiungi fattura'});
+    <div class="sub" style="margin-top:6px">${totPdf?'Il totale è quello del PDF: scrivendo l\'imponibile, l\'IVA si calcola per differenza (e viceversa).':'Inserendo l\'imponibile, IVA (22%) e totale si calcolano in automatico; puoi correggerli.'} Il totale è obbligatorio. L'eventuale quota senza IVA (es. interessi di mora) viene registrata da sola come «Escluse art.15».</div>`;
+  openModal(pre?'Completa la fattura letta dal PDF':'Inserisci fattura manualmente',body,()=>feSalvaManuale(),{wide:true,submitLabel:'Aggiungi fattura'});
 }
 function feManualeCalc(fromIva){
   const impEl=document.getElementById('fm-imp'),ivaEl=document.getElementById('fm-iva'),totEl=document.getElementById('fm-tot');
   if(!impEl||!ivaEl||!totEl)return;
+  const r2=x=>(Math.round(x*100)/100).toFixed(2);
+  const tot=parseFloat(totEl.value)||0;
+  if(totEl.dataset.pdf==='1'&&tot>0){ // totale letto dal PDF: resta fisso, si ricava l'altro importo
+    if(fromIva) impEl.value=r2(tot-(parseFloat(ivaEl.value)||0));
+    else ivaEl.value=r2(tot-(parseFloat(impEl.value)||0));
+    return;
+  }
   const imp=parseFloat(impEl.value)||0;
   if(!fromIva) ivaEl.value=(Math.round(imp*22)/100).toFixed(2);
   const iva=parseFloat(ivaEl.value)||0;
-  totEl.value=(Math.round((imp+iva)*100)/100).toFixed(2);
+  totEl.value=r2(imp+iva);
 }
 function feSalvaManuale(){
   const g=id=>document.getElementById(id);
@@ -7245,11 +7260,115 @@ function feSalvaManuale(){
   logAction('Fattura inserita manualmente',rec.numero+' · '+(rec.controparteNome||''));
   persist();render();toast('Fattura aggiunta');return true;
 }
+/* Lettura dei dati di una fattura da PDF (bollette Illumia e fatture con diciture standard).
+   Riceve le righe di testo estratte con pdf.js (cartaPdfLines) e restituisce i campi trovati;
+   "completo" = numero, data, P.IVA, totale, imponibile e IVA presenti e coerenti (imponibile + IVA = totale). */
+function fePdfParse(lines,opt){
+  opt=opt||{};
+  const mia=String(opt.miaPiva||'').replace(/\D/g,'');
+  const L=(lines||[]).map(s=>String(s||'').replace(/\s+/g,' ').trim()).filter(Boolean);
+  const T=L.join('\n');
+  const IMP='(-?[\\d.]*\\d,\\d{2})', SP='[^\\S\\n]*';
+  const nIt=s=>{s=String(s||'').replace(/\./g,'').replace(',','.');const v=parseFloat(s);return isNaN(v)?0:Math.round(v*100)/100;};
+  const iso=s=>{const m=String(s||'').match(/(\d{2})\/(\d{2})\/(\d{4})/);return m?`${m[3]}-${m[2]}-${m[1]}`:'';};
+  const dopo=(re,n,reVal)=>{const i=L.findIndex(l=>re.test(l));if(i<0)return null;for(let k=i;k<=Math.min(L.length-1,i+n);k++){const m=L[k].match(reVal);if(m&&!(k===i&&re.test(L[k])&&m.index<L[k].search(re)))return m;}return null;};
+  const r={numero:'',data:'',scadenza:'',piva:'',nome:'',totale:0,imponibile:null,imposta:null,illumia:/illumia/i.test(T)};
+  /* Numero */
+  let m=dopo(/N\.?\s*Fattura/i,3,/^(\d{8,15})\b/);
+  if(m)r.numero=m[1];
+  if(!r.numero){m=T.match(/Fattura\s*(?:elettronica\s*)?(?:n\.?|nr\.?|numero|n°)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\/\-\.]*\d[A-Z0-9\/\-\.]*)/i);if(m)r.numero=m[1].replace(/[.\-\/]+$/,'');}
+  /* Data documento */
+  m=dopo(/Data di emissione/i,2,/(?:^|\s)(\d{2}\/\d{2}\/\d{4})/);
+  if(m)r.data=iso(m[1]);
+  if(!r.data){m=T.match(/Data\s*(?:del\s*)?(?:documento|fattura|emissione)\s*[:\-]?\s*(\d{2}\/\d{2}\/\d{4})/i);if(m)r.data=iso(m[1]);}
+  /* Scadenza */
+  m=T.match(/Data di scadenza[^\S\n]*[:\-]?[^\S\n]*(\d{2}\/\d{2}\/\d{4})/i);
+  if(m)r.scadenza=iso(m[1]);
+  else{m=dopo(/^Data di scadenza$/i,3,/^(?:\d{8,15}\s+)?(\d{2}\/\d{2}\/\d{4})$/);if(m)r.scadenza=iso(m[1]);}
+  if(!r.scadenza){m=T.match(/Scadenza[^\d\n]{0,25}(\d{2}\/\d{2}\/\d{4})/i);if(m)r.scadenza=iso(m[1]);}
+  /* Totale del documento: prima il totale bolletta/documento, poi il totale da pagare */
+  for(const re of [new RegExp('Totale bolletta'+SP+'€?'+SP+IMP,'i'),new RegExp('Totale'+SP+'(?:documento|fattura)'+SP+'(?:€|euro|eur)?'+SP+IMP,'i'),new RegExp('Totale da pagare'+SP+'€?'+SP+IMP,'i')]){
+    m=T.match(re);if(m){r.totale=nIt(m[1]);break;}
+  }
+  /* Riepilogo IVA: "Totale Iva € 1.700,34 € 370,09" (imponibile complessivo, comprese le quote escluse, e imposta) */
+  m=T.match(new RegExp('Totale'+SP+'Iva'+SP+'€?'+SP+IMP+SP+'€?'+SP+IMP,'i'));
+  if(m){
+    r.imponibile=nIt(m[1]);r.imposta=nIt(m[2]);
+    /* Righe del riepilogo (es. "IVA Vendite 22% € 1.682,23 € 370,09" e "Escluso art. 15 € 18,11 € 0,00"): se tornano
+       con il totale si usano così come sono, senza ricalcolare la base dall'IVA (evita differenze di 1 centesimo). */
+    const al=[];let y;
+    const reA=new RegExp('IVA'+SP+'[A-Za-z]*'+SP+'(\\d{1,2})'+SP+'%'+SP+'€?'+SP+IMP+SP+'€?'+SP+IMP,'gi');
+    while((y=reA.exec(T)))al.push({aliquota:+y[1],imponibile:nIt(y[2]),imposta:nIt(y[3])});
+    const reE=new RegExp('Escluso'+SP+'art\\.?'+SP+'15'+SP+'€?'+SP+IMP,'gi');
+    while((y=reE.exec(T)))al.push({aliquota:0,natura:'N1',norma:'Escluso art. 15',imponibile:nIt(y[1]),imposta:0});
+    const sImp=Math.round(al.reduce((s,a)=>s+a.imponibile,0)*100)/100,sIva=Math.round(al.reduce((s,a)=>s+a.imposta,0)*100)/100;
+    if(al.length&&Math.abs(sImp-r.imponibile)<=0.005&&Math.abs(sIva-r.imposta)<=0.005)r.aliquote=al;
+  }
+  else{
+    const mi=T.match(new RegExp('Totale'+SP+'imponibile'+SP+'[:\\-]?'+SP+'(?:€|euro|eur)?'+SP+IMP,'i'));
+    const mv=T.match(new RegExp('Totale'+SP+'(?:IVA|imposta)'+SP+'[:\\-]?'+SP+'(?:€|euro|eur)?'+SP+IMP,'i'));
+    if(mi&&mv){r.imponibile=nIt(mi[1]);r.imposta=nIt(mv[1]);}
+  }
+  /* P.IVA del fornitore: etichetta e numero sulla stessa riga, esclusa la nostra */
+  const re=/(?:P\.[^\S\n]*IVA|Partita[^\S\n]+IVA)[^\S\n]*[:\-]?[^\S\n]*(?:IT)?[^\S\n]*(\d{11})\b/gi;let x;
+  while((x=re.exec(T))){if(x[1]!==mia){r.piva=x[1];break;}}
+  if(!r.piva&&r.illumia)r.piva='02356770988';
+  if(opt.nomeDaPiva&&r.piva)r.nome=opt.nomeDaPiva(r.piva)||'';
+  if(!r.nome&&r.illumia)r.nome='ILLUMIA S.P.A.';
+  /* Coerenza e completezza */
+  r.coerente=r.imponibile!=null&&r.totale>0&&Math.abs(Math.round((r.imponibile+r.imposta)*100)/100-r.totale)<=0.02;
+  r.mancano=[];
+  if(!r.numero)r.mancano.push('numero');
+  if(!r.data)r.mancano.push('data');
+  if(!r.piva)r.mancano.push('P.IVA');
+  if(!r.nome)r.mancano.push('fornitore');
+  if(!(r.totale>0))r.mancano.push('totale');
+  if(r.imponibile==null)r.mancano.push('imponibile e IVA');
+  else if(!r.coerente)r.mancano.push('imponibile + IVA ≠ totale');
+  r.completo=r.mancano.length===0;
+  return r;
+}
+/* Import diretto di fatture PDF (pulsante «Importa fattura PDF»): legge il testo con pdf.js (cartaPdfLines),
+   ricava i dati con fePdfParse e, se sono completi e coerenti, aggiunge la fattura senza altri passaggi.
+   Se manca qualcosa (es. bollette Illumia del vecchio formato senza riepilogo IVA) apre la finestra già compilata. */
+async function feImportPdf(input){
+  const files=[...((input&&input.files)||[])];if(input)input.value='';
+  if(!files.length)return;
+  const nomeDaPiva=p=>{const f=S.fattureEl.filter(x=>x.contropartePiva===p&&x.controparteNome).sort((a,b)=>String(b.data||'').localeCompare(String(a.data||'')))[0];return f?f.controparteNome:'';};
+  const aggiunte=[],gia=[],daCompletare=[];
+  for(const file of files){
+    let r=null;
+    try{r=fePdfParse(await cartaPdfLines(file),{miaPiva:feMiaPiva(),nomeDaPiva});}catch(e){r=null;}
+    if(!r){daCompletare.push({file:file.name,r:{mancano:['tutti i dati']}});continue;}
+    const presente=r.numero&&S.fattureEl.some(x=>String(x.numero)===r.numero&&(!r.piva||x.contropartePiva===r.piva));
+    if(presente){gia.push(r.numero);continue;}
+    if(!r.completo){daCompletare.push({file:file.name,r});continue;}
+    const rec=feBuildRecord({tipo:'passiva',numero:r.numero,data:r.data,controparteNome:r.nome,contropartePiva:r.piva,
+      imponibile:r.imponibile,imposta:r.imposta,totale:r.totale,fileName:file.name,scadenza:r.scadenza});
+    if(S.fattureEl.some(x=>x.chiave===rec.chiave)){gia.push(r.numero);continue;}
+    if(r.aliquote)rec.aliquote=r.aliquote.map(a=>Object.assign({},a));
+    rec.daPdf=true;
+    S.fattureEl.push(rec);aggiunte.push(rec);
+    logAction('Fattura importata da PDF',rec.numero+' · '+(rec.controparteNome||'')+' · € '+eur(rec.totale));
+  }
+  if(aggiunte.length){persist();render();}
+  const parti=[];
+  if(aggiunte.length===1){const f=aggiunte[0];parti.push(`Importata ${f.controparteNome} n. ${f.numero} del ${dmy(f.data)} · € ${eur(f.totale)}`);}
+  else if(aggiunte.length)parti.push(`Importate ${aggiunte.length} fatture da PDF`);
+  if(gia.length)parti.push(gia.length===1?`n. ${gia[0]} già presente`:`${gia.length} già presenti`);
+  if(daCompletare.length)parti.push(daCompletare.length===1?'1 da completare':`${daCompletare.length} da completare`);
+  if(parti.length)toast(parti.join(' · '));
+  if(daCompletare.length){
+    const primo=daCompletare[0];
+    feAddManuale({file:primo.file,r:primo.r,altri:daCompletare.length>1?daCompletare.slice(1).map(d=>d.file):null});
+  }
+}
 function renderFattureEl(c){
   feAutoCompensa();fattAllineaFE();
   setActions(`<label class="btn primary" style="cursor:pointer">${svg(IC.plus)} Importa XML / ZIP
       <input type="file" multiple accept=".xml,.zip,.p7m" style="display:none" onchange="feImport(this)"></label>
-    <button class="btn" onclick="feAddManuale()">${svg(IC.plus)} Aggiungi manualmente (PDF)</button>
+    <label class="btn" style="cursor:pointer" title="Legge la fattura dal PDF (es. bollette Illumia) e la inserisce; se manca qualche dato apre la finestra già compilata">${svg(IC.plus)} Importa fattura PDF
+      <input type="file" multiple accept=".pdf,application/pdf" style="display:none" onchange="feImportPdf(this)"></label>
     ${S.fattureEl.length?`<button class="btn" onclick="stampaRegistroFE()">${svg(IC.print)} Registro</button>`:''}`);
   const rows=feFiltra();
   const att=rows.filter(f=>f.tipo==='attiva'),pas=rows.filter(f=>f.tipo==='passiva');
